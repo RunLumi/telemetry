@@ -1,5 +1,8 @@
 # telemetry
 
+**RunLumi factory mode (preview):** private encrypted ingestion with automatic app discovery and exact installation counts. See [Factory setup and protocol](docs/FACTORY.md), [roadmap](ROADMAP.md), and [SDK source](sdk/typescript/index.ts). The original upstream public API below requires explicit `TELEMETRY_MODE=legacy`; do not use it for private factory analytics.
+
+
 Free, self-hosted usage telemetry for CLIs, desktop apps, plugins, web apps and servers. One Cloudflare Worker, one command to deploy.
 
 ## Why

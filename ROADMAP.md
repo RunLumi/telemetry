@@ -1,6 +1,6 @@
 # RunLumi Telemetry — roadmap and feature plan
 
-Status: planned, not implemented. Preserve upstream MIT attribution and the single-Worker deployment. This roadmap intentionally supersedes conflicting upstream design invariants only as the relevant milestone lands; update AGENTS.md, README, generated docs and tests in the same implementation PR.
+Status: implementation in progress; see progress below. Preserve upstream MIT attribution and the single-Worker deployment. This roadmap intentionally supersedes conflicting upstream design invariants only as the relevant milestone lands; update AGENTS.md, README, generated docs and tests in the same implementation PR.
 
 ## Mission
 
@@ -62,3 +62,9 @@ Target integration under 60 seconds with existing template; no per-app backend s
 ## Agent execution
 
 Read AGENTS.md and this roadmap before changes. Implement smallest vertical slice, add regression tests, run bun test and bun run typecheck, smoke-test staging, record evidence and remaining blockers in this file. Never deploy or modify factory repositories without appropriate authorization. Keep migrations reversible or document recovery; preserve upstream attribution and contribute portable fixes upstream where practical. A checked milestone requires passing tests and linked evidence, not merely generated code.
+
+## Implementation progress — core preview
+
+- Source implemented: factory-mode routing, AES-GCM envelope, automatic discovery, separate admin authentication, exact D1 rolling unique counts, mature cohort returns, event dedupe, transactional event/app quotas, raw and identity cleanup, basic private dashboard and JSON API, client-reported revenue summaries, operator install deletion, TypeScript reference client and browser adapter.
+- Design change: D1-only preview simplifies atomicity; AE offload, long-term aggregate storage and scalable rollup queries are pending. Existing legacy AE remains opt-in. Factory mode uses HTTP Basic/Bearer with a separate operator secret; Cloudflare Access is optional. Hono routes remain intact for legacy; factory HTML is minimal server-rendered markup.
+- Added regression tests; full Bun/Cloudflare CI and staging deployment not yet verified. M0–M6 remain unchecked until their respective acceptance gates pass. Native Swift/Kotlin/Unity/Expo integration, edge volumetric controls, cost benchmarks and real pilot data are outstanding.

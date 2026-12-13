@@ -114,7 +114,7 @@ export class Telemetry {
 	}
 	private async flushOnce(){
 		const o=this.options;
-		if(!o.endpoint.startsWith("https://"))return;
+		if(!o.endpoint.startsWith("https://"))throw new Error("HTTPS required");
 		this.persist();
 		const batch=this.queue.slice(0,25);
 		if(!batch.length)return;
@@ -125,6 +125,7 @@ export class Telemetry {
 		const key=await this.crypt.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]);
 		const clear=()=>encode.encode(JSON.stringify({app:o.app,environment:o.environment||"production",platform:o.platform,version:o.version,os:o.os,device:o.device,locale:o.locale,events:batch}));
 		while(batch.length>1&&clear().length>16384)batch.pop();
+		if(clear().length>16384){this.queue.shift();this.persist();return;}
 		const encrypted=await this.crypt.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:encode.encode("telemetry:v1:"+kid+":POST:/v1/ingest"),tagLength:128},key,clear());
 		if(!this.enabled)return;
 		const r=await this.send(o.endpoint.replace(/\/$/,"")+"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({v:1,kid,nonce:b64(nonce),ciphertext:b64(new Uint8Array(encrypted))}),signal:AbortSignal.timeout(10000),credentials:"omit"});

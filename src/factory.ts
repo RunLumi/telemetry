@@ -187,8 +187,14 @@ async function stats(db:D1Database,app:string,env:string,now:number) {
 	for(const col of ["name","platform","version","os","device","country","locale"]){
 		dimensions[col]=(await db.prepare(`SELECT ${col} value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY ${col} ORDER BY events DESC LIMIT 20`).bind(app,env,from,today).all()).results;
 	}
+	const revenue=(await db.prepare(`SELECT name,upper(json_extract(props,'$.currency')) currency,
+		sum(json_extract(props,'$.amount_minor')) amount_minor,count(*) reports
+		FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?
+		AND name IN ('purchase_completed','ad_impression') AND json_type(props,'$.amount_minor')='integer'
+		AND json_extract(props,'$.amount_minor')>=0 AND length(json_extract(props,'$.currency'))=3
+		GROUP BY name,currency ORDER BY name,currency LIMIT 100`).bind(app,env,from,today).all()).results;
 	const sessions=await db.prepare("SELECT count(DISTINCT CASE WHEN session<>'' THEN session END) n FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first();
-	return {app,environment:env,today,from,totals,series,new_installs:newInstalls,retention,dimensions,sessions,definition:"Exact distinct accepted installations, UTC, trailing 30 days. Today incomplete; late events may revise cohorts. New installations are first observed within retained history."};
+	return {app,environment:env,today,from,totals,series,new_installs:newInstalls,retention,dimensions,sessions,revenue_estimates:revenue,revenue_note:"Unverified client reports; separate currencies and revenue sources; event IDs only, not transaction reconciliation.",definition:"Exact distinct accepted installations, UTC, trailing 30 days. Today incomplete; late events may revise cohorts. New installations are first observed within retained history."};
 }
 const esc=(s:string)=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 function page(title:string,body:string){
@@ -209,6 +215,19 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		return json({error:"method not allowed"},405);
 	}
 	if(!await authorized(req,env))return json({error:"unauthorized"},401,{"www-authenticate":'Basic realm="Telemetry", charset="UTF-8"'});
+	if(req.method==="POST"&&url.pathname==="/v1/delete-install"){
+		if(!env.FACTORY_HASH_KEY)return json({error:"factory not configured"},503);
+		const raw=await capped(req);
+		let p:unknown;
+		try{p=raw?JSON.parse(decoder.decode(raw)):null;}catch{return json({error:"invalid JSON"},400);}
+		if(!record(p)||!str(p.app,appId)||typeof p.environment!=="string"||!environments.has(p.environment)||!str(p.install_id,uuid))return json({error:"invalid deletion request"},400);
+		const key=await crypto.subtle.importKey("raw",keyBytes(env.FACTORY_HASH_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+		const b=await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify(["install",p.app,p.environment,p.install_id])));
+		const uid=Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
+		await init(env.DB);
+		await env.DB.batch(["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid)));
+		return json({deleted:true});
+	}
 	if(req.method!=="GET")return json({error:"not found"},404);
 	await init(env.DB);
 	const now=Date.now(),today=dayOf(now);
@@ -223,7 +242,18 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		const exists=await env.DB.prepare("SELECT app FROM factory_apps WHERE app=? AND env=?").bind(app,environment).first();
 		if(!exists)return json({error:"app not found"},404);
 		const data=await stats(env.DB,app,environment,now);
-		return url.pathname==="/v1/stats"?json(data):page(app,'<p><a href="/">Portfolio</a></p><p>'+esc(environment)+'</p><pre>'+esc(JSON.stringify(data,null,2))+'</pre>');
+		if(url.pathname==="/v1/stats")return json(data);
+		const table=(title:string,rows:Record<string,unknown>[])=>{
+			if(!rows.length)return "<h2>"+esc(title)+"</h2><p>No data</p>";
+			const columns=Object.keys(rows[0]);
+			return "<h2>"+esc(title)+"</h2><table><thead><tr>"+columns.map(k=>"<th>"+esc(k)+"</th>").join("")+"</tr></thead><tbody>"+rows.map(r=>"<tr>"+columns.map(k=>"<td>"+esc(String(r[k]??"—"))+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
+		};
+		return page(app,'<p><a href="/">Portfolio</a> · '+esc(environment)+'</p><p>'+esc(data.definition)+'</p>'+
+			table("Active installations",[data.totals||{}])+table("Daily active installations",data.series)+
+			table("Retention",data.retention.map(r=>({offset:r.day,eligible:r.eligible,returned:r.returned,rate:r.rate===null?"—":(100*r.rate).toFixed(1)+"%"})))+
+			table("New installations (30 days)",[data.new_installs||{}])+table("Sessions (30 days)",[data.sessions||{}])+
+			Object.entries(data.dimensions).map(([k,v])=>table(k,v as Record<string,unknown>[])).join("")+
+			"<p>"+esc(data.revenue_note)+"</p>"+table("Revenue estimates",data.revenue_estimates));
 	}
 	return json({error:"not found"},404);
 }
@@ -231,7 +261,7 @@ export async function pruneFactory(env:Bindings){
 	await init(env.DB);
 	const now=Date.now();
 	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2]] as const){
-		for(let i=0;i<20;i++){
+		for(let i=0;i<8;i++){
 			const result=await env.DB.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column}<? LIMIT 5000)`).bind(dayOf(now-days*DAY)).run();
 			if(result.meta.changes<5000)break;
 		}

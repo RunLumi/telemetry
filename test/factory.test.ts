@@ -55,8 +55,8 @@ test("wrong key, invalid tag, invalid time and malformed app never create a proj
 	expect(r.apps).toHaveLength(0);
 });
 test("dedupe across batches, exact rolling uniques and mature cohort return",async()=>{
-	const a=ev(7),b=ev(0),c=ev(1,crypto.randomUUID(),crypto.randomUUID());
-	const old=ev(6,crypto.randomUUID(),install);
+	const a=ev(4),b=ev(0),c=ev(1,crypto.randomUUID(),crypto.randomUUID());
+	const old=ev(3,crypto.randomUUID(),install);
 	expect((await send(payload([a,b,c,old]))).status).toBe(202);
 	expect(await (await send(payload([a,b]))).json()).toEqual({accepted:0,duplicates:2});
 	const data=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number;wau:number;mau:number};new_installs:{n:number};retention:{day:number;eligible:number;returned:number}[]};
@@ -79,4 +79,13 @@ test("browser preflight allowed only for ingestion",async()=>{
 	expect(r.status).toBe(204);
 	expect(r.headers.get("access-control-allow-origin")).toBe("*");
 	expect((await call(app,f.env,"/v1/apps",{method:"OPTIONS"})).headers.get("access-control-allow-origin")).toBeNull();
+});
+
+test("operator can delete a specific installation and all related activity",async()=>{
+	expect((await send(payload([ev(),ev(0,crypto.randomUUID(),crypto.randomUUID())]))).status).toBe(202);
+	const body=JSON.stringify({app:"com.runlumi.game",environment:"production",install_id:install});
+	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",body})).status).toBe(401);
+	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",headers:auth,body})).status).toBe(200);
+	const result=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number}};
+	expect(result.totals.dau).toBe(1);
 });

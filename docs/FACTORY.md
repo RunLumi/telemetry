@@ -1,0 +1,45 @@
+# Factory mode — setup and protocol (preview)
+
+This branch introduces a private, D1-only factory mode. Legacy upstream routes are isolated behind explicit TELEMETRY_MODE=legacy. Default factory mode fails closed without configuration. The reference TypeScript client and backend are not production-certified.
+
+## Deployment
+
+1. Install and deploy using the existing cf CLI (Node >=22.18, Bun): bun install; bun test; bun run typecheck; bunx cf deploy.
+2. In your Cloudflare Worker's Settings > Variables and Secrets, configure secrets FACTORY_KEYS, FACTORY_HASH_KEY, FACTORY_ADMIN_TOKEN. Use a dedicated staging Worker/database first. Confirm these bindings survive subsequent deployments. Set TELEMETRY_MODE=legacy only for a deliberate legacy public deployment; never share its DB with a private instance.
+3. Generate independent random 32-byte base64url values. For example, run Node locally: node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))". Run separately for each key.
+4. FACTORY_KEYS is a JSON object mapping key ID to base64url AES-256 key, e.g. {"v1":"<random-32-byte-key>"}. FACTORY_HASH_KEY is a separate 32-byte base64url HMAC key, FACTORY_ADMIN_TOKEN is a separate random token at least 32 characters. Never commit actual keys. The client gets only the ingestion key and key ID. Back up hash key securely; changing it breaks identity continuity.
+5. GET /health reports configuration presence, not functional readiness. Test a real encrypted staging request; the app must appear automatically. Open / in browser with Basic username telemetry and password FACTORY_ADMIN_TOKEN, or read JSON via Authorization: Bearer <admin-token>. Protect with HTTPS and optionally Cloudflare Access. Use an independent staging endpoint/config and environment.
+
+## Wire format
+
+POST /v1/ingest Content-Type: application/json. Outer JSON: v=1, kid (1–32 safe identifier characters), nonce (12 random bytes, base64url without padding), ciphertext (AES-GCM ciphertext followed by 16-byte authentication tag, base64url). AAD is UTF-8 exactly telemetry:v1:<kid>:POST:/v1/ingest. Key is 32 raw bytes. Never reuse a nonce with a different payload. HTTPS mandatory for production.
+
+Inner UTF-8 JSON:
+```json
+{"app":"com.runlumi.example","environment":"production","platform":"ios","version":"1.0","os":"18.1","device":"phone","locale":"en-US","events":[{"id":"11111111-1111-4111-8111-111111111111","install_id":"22222222-2222-4222-8222-222222222222","session_id":"33333333-3333-4333-8333-333333333333","name":"session_start","occurred_at":1797163200000,"props":{}}]}
+```
+Use real current UTC epoch milliseconds, random v4 lowercase UUIDs, 1–25 events, up to 16 KiB cleartext and 32 KiB outer JSON. Event names and metadata use bounded identifiers, never free text. App ID lowercase stable manifest ID; overrides can group platforms deliberately. Client keeps stable install ID per app/environment and stable event IDs on retry. Events older than seven days, future beyond five minutes, or in a future UTC day are rejected. A batch crossing an expired event may be rejected as a whole; prune locally before encrypting. Do not send user content or PII in any field.
+
+202 returns accepted and duplicates (transactionally deduped within retained history). 400/413/415 permanent batch error, 401 invalid envelope/key, 429 retry-after, 503 retry with bounded backoff. CORS permits POST only on ingest. Never send the admin token in an app.
+
+## Reference TypeScript client
+
+Copy sdk/typescript/index.ts into your app or consume a pinned source revision. Browser adapter in sdk/typescript/web.ts:
+```typescript
+const {client,dispose}=startWeb({endpoint:ENDPOINT,key:INGEST_KEY,app:"com.runlumi.example",enabled:consent});
+client.track("feature_used",{feature:"export"});
+// On opt-out:
+client.setEnabled(false);
+```
+
+For a native JS runtime, supply synchronous secure-enough local storage, Web Crypto-compatible crypto, fetch, actual platform/package ID and lifecycle callbacks foreground(), heartbeat() on UTC rollover while active, and background(). Expo/React Native must supply compatible native crypto/storage adapters; do not assume browser globals are present. No account, registration or project token.
+
+## Read API and definitions
+
+GET /v1/apps lists app/environment DAU, WAU, MAU. GET /v1/stats?app=com.runlumi.example&environment=production returns trailing 30-day metrics, daily series, D1/D7/D30/D90 exact-day retention over mature cohorts, top dimensions and client-reported revenue by currency/event type. Today is partial. No sum of DAU for MAU. First seen reflects retained installation history, not store downloads. All accepted events count as activity. Raw events retained ~90 days by receive date; active days and inactive installation state ~120 days. Pruning is bounded and may lag. Long-term nonidentifying rollups and Analytics Engine offload remain planned.
+
+POST /v1/delete-install (admin only) with app, environment, install_id clears matching pseudonymous event/activity/cohort data. Disable and clear the client's queue first; a later event can recreate data. Do not transmit install IDs via support logs. No raw IDs, IP or UA stored in factory tables; country reflects request location, not necessarily event occurrence. Shared client key is extractable, therefore cannot prove event authenticity. Key rotation: add a new kid, ship it, retain old key for a bounded rollout then revoke. Abuse controls are transactional event/day and app-creation ceilings; per-IP request rate limits are isolate-local, not a global edge shield. Protect against volumetric attacks with Cloudflare edge rules and budget monitoring.
+
+## Known limitations
+
+D1-only raw storage, conservative hard caps (100k accepted events/day global, 20k/app/environment/day, 100 newly discovered app/env per day, 1000 total) are not a guarantee against billable write amplification. Native platform SDKs, real device testing, edge rate rules, scaled rollups, validated costs, transaction-level revenue dedupe and actual pilots are outstanding. Browser page-close flush is best effort; app remains functional offline. No proof of anonymization or store-policy compliance; configure consent and disclosures before launch.
