@@ -15,7 +15,7 @@ const kidPattern = /^[a-zA-Z0-9_-]{1,32}$/;
 const platforms = new Set(["ios","android","macos","windows","linux","web","other"]);
 const environments = new Set(["production","development","staging"]);
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 const schema = [
 	`CREATE TABLE IF NOT EXISTS factory_deleted (app TEXT NOT NULL, env TEXT NOT NULL, uid TEXT NOT NULL, expires_day TEXT NOT NULL, PRIMARY KEY(app,env,uid))`,
 	`CREATE INDEX IF NOT EXISTS factory_deleted_expiry ON factory_deleted(expires_day)`,

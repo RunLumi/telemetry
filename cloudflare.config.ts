@@ -7,6 +7,7 @@ export default defineConfig({
 		compatibilityDate: "2026-10-06",
 		entrypoint,
 		assets: { notFoundHandling: "none" },
+		domains: ["telemetry.runlumi.app"],
 		env: {
 			DB: bindings.d1({ name: "telemetry" }),
 			EVENTS: bindings.analyticsEngineDataset({ name: "telemetry_events" }),
