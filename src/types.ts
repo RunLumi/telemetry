@@ -1,6 +1,11 @@
 import type { Context } from "hono";
 
 export interface Bindings {
+	TELEMETRY_MODE?: "legacy" | "factory";
+	FACTORY_KEYS?: string;
+	FACTORY_HASH_KEY?: string;
+	FACTORY_ADMIN_TOKEN?: string;
+	FACTORY_INGEST_DISABLED?: string;
 	DB: D1Database;
 	EVENTS: AnalyticsEngineDataset;
 	ANALYTICS: AnalyticsSQLBinding;

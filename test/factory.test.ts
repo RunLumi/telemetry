@@ -1,0 +1,91 @@
+import { beforeEach, expect, test } from "bun:test";
+import { app } from "../src/index.ts";
+import { aad } from "../src/factory.ts";
+import { resetGuard } from "../src/guard.ts";
+import { call, makeEnv } from "./fakes.ts";
+
+const b64=(b:Uint8Array)=>btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const key=new Uint8Array(32).fill(7);
+const admin="test-only-admin-token-32-characters-long";
+const auth={authorization:"Bearer "+admin};
+const install=crypto.randomUUID();
+const day=86400000;
+let f: ReturnType<typeof makeEnv>;
+beforeEach(()=>{
+	resetGuard();
+	f=makeEnv();
+	f.env.TELEMETRY_MODE="factory";
+	f.env.FACTORY_KEYS=JSON.stringify({v1:b64(key)});
+	f.env.FACTORY_HASH_KEY=b64(new Uint8Array(32).fill(9));
+	f.env.FACTORY_ADMIN_TOKEN=admin;
+});
+const ev=(offset=0,id=crypto.randomUUID(),uid=install)=>({id,install_id:uid,name:"session_start",occurred_at:Date.now()-offset*day,session_id:crypto.randomUUID()});
+const payload=(events: unknown[], id="com.runlumi.game")=>({app:id,environment:"production",platform:"ios",version:"1.0",device:"phone",events});
+async function encrypted(p:unknown,kid="v1",raw=key){
+	const nonce=crypto.getRandomValues(new Uint8Array(12));
+	const k=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]);
+	const ciphertext=await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:aad(kid)},k,new TextEncoder().encode(JSON.stringify(p)));
+	return {v:1,kid,nonce:b64(nonce),ciphertext:b64(new Uint8Array(ciphertext))};
+}
+async function send(p:unknown){return call(app,f.env,"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(await encrypted(p))});}
+async function read(path:string){return call(app,f.env,path,{headers:auth});}
+
+test("private by default, no legacy routes or admin-token leakage",async()=>{
+	for(const p of ["/","/api/projects","/api/foo/stats","/foo","/foo/install.md","/v1/apps"]){
+		expect((await call(app,f.env,p)).status).toBe(401);
+	}
+	expect((await call(app,f.env,"/foo",{method:"POST",body:"{}"})).status).toBe(401);
+	expect((await call(app,f.env,"/foo/v1/logs",{method:"POST",headers:auth,body:"{}"})).status).toBe(404);
+	const response=await send(payload([ev()]));
+	expect(response.status).toBe(202);
+	expect(response.headers.get("x-telemetry-admin-token")).toBeNull();
+	expect(await response.json()).toEqual({accepted:1,duplicates:0});
+	expect((await read("/v1/apps")).status).toBe(200);
+	expect(f.events.points).toHaveLength(0);
+});
+test("wrong key, invalid tag, invalid time and malformed app never create a project",async()=>{
+	const envelope=await encrypted(payload([ev()]));
+	envelope.ciphertext=b64(new Uint8Array(32));
+	for(const body of [envelope,await encrypted(payload([ev()]),"v1",new Uint8Array(32)),await encrypted(payload([ev()]),"unknown")]){
+		expect((await call(app,f.env,"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)})).status).toBe(401);
+	}
+	expect((await send(payload([ev(8)]))).status).toBe(400);
+	expect((await send(payload([ev()],"bad/app"))).status).toBe(400);
+	const r=await (await read("/v1/apps")).json() as {apps:unknown[]};
+	expect(r.apps).toHaveLength(0);
+});
+test("dedupe across batches, exact rolling uniques and mature cohort return",async()=>{
+	const a=ev(4),b=ev(0),c=ev(1,crypto.randomUUID(),crypto.randomUUID());
+	const old=ev(3,crypto.randomUUID(),install);
+	expect((await send(payload([a,b,c,old]))).status).toBe(202);
+	expect(await (await send(payload([a,b]))).json()).toEqual({accepted:0,duplicates:2});
+	const data=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number;wau:number;mau:number};new_installs:{n:number};retention:{day:number;eligible:number;returned:number}[]};
+	expect(data.totals).toEqual({dau:1,wau:2,mau:2});
+	expect(data.new_installs.n).toBe(2);
+	expect(data.retention.find(r=>r.day===1)).toMatchObject({eligible:1,returned:1});
+	const saved=f.db.sqlite.query("SELECT uid FROM factory_events").all() as {uid:string}[];
+	expect(saved.every(x=>x.uid!==install&&x.uid.length===64)).toBe(true);
+});
+test("global quota transactional, replay does not consume quota",async()=>{
+	const e=ev();
+	expect((await send(payload([e]))).status).toBe(202);
+	f.db.sqlite.run("UPDATE factory_budget SET n=100000 WHERE scope='*'");
+	expect((await send(payload([e]))).status).toBe(202);
+	expect((await send(payload([ev()]))).status).toBe(429);
+	expect((f.db.sqlite.query("SELECT count(*) n FROM factory_events").get() as {n:number}).n).toBe(1);
+});
+test("browser preflight allowed only for ingestion",async()=>{
+	const r=await call(app,f.env,"/v1/ingest",{method:"OPTIONS"});
+	expect(r.status).toBe(204);
+	expect(r.headers.get("access-control-allow-origin")).toBe("*");
+	expect((await call(app,f.env,"/v1/apps",{method:"OPTIONS"})).headers.get("access-control-allow-origin")).toBeNull();
+});
+
+test("operator can delete a specific installation and all related activity",async()=>{
+	expect((await send(payload([ev(),ev(0,crypto.randomUUID(),crypto.randomUUID())]))).status).toBe(202);
+	const body=JSON.stringify({app:"com.runlumi.game",environment:"production",install_id:install});
+	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",body})).status).toBe(401);
+	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",headers:{...auth,"content-type":"application/json"},body})).status).toBe(200);
+	const result=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number}};
+	expect(result.totals.dau).toBe(1);
+});

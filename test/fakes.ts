@@ -114,7 +114,7 @@ export function makeEnv(handler?: (query: string) => Record<string, unknown>[]):
 	const db = new FakeD1();
 	const events = new FakeDataset();
 	const analytics = new FakeAnalytics(handler);
-	const env = { DB: db, EVENTS: events, ANALYTICS: analytics } as unknown as Bindings;
+	const env = { DB: db, EVENTS: events, ANALYTICS: analytics, TELEMETRY_MODE: "legacy" } as unknown as Bindings;
 	return { env, db, events, analytics };
 }
 

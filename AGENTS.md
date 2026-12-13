@@ -1,5 +1,7 @@
 # AGENTS.md
 
+Read [ROADMAP.md](ROADMAP.md) and [docs/FACTORY.md](docs/FACTORY.md) first. Factory mode is default and isolated in src/factory.ts, with separate D1 tables and admin-only reads. Existing layout/invariants below apply to explicit legacy mode only; do not route factory requests through upstream public routes. Keep tests for both modes. D1-only preview trades write amplification for exact counts; verify cost before scale.
+
 Free, self-hosted usage telemetry on Cloudflare Workers. Raw events go to Workers Analytics Engine (AE, 90 days). D1 holds the project registry and daily rollups. Read README.md for the product, this file for how to change it.
 
 ## Commands
