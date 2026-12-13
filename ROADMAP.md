@@ -70,3 +70,5 @@ Read AGENTS.md and this roadmap before changes. Implement smallest vertical slic
 - Added regression tests; full Bun/Cloudflare CI and staging deployment not yet verified. M0–M6 remain unchecked until their respective acceptance gates pass. Native Swift/Kotlin/Unity/Expo integration, edge volumetric controls, cost benchmarks and real pilot data are outstanding.
 
 - Added test-only interoperable AES-GCM fixture generated independently with Node/OpenSSL, native wire helpers (not complete SDKs), native integration contract, and a staging smoke script. Require explicit consent in the TypeScript SDK and Bearer authentication for operator mutations. Native compilation, full lifecycle SDKs and staging smoke remain unverified.
+
+- Hardened opt-out against in-flight encryption/re-enable races; added a regression test. Increased bounded daily pruning capacity to cover the configured accepted-event ceiling in principle (actual D1 runtime/write limits still require staging validation); added installation deletion index.

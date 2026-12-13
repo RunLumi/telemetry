@@ -30,6 +30,8 @@ export class Telemetry {
 	private inFlight:Promise<void>|undefined;
 	private retryAt=0;
 	private failures=0;
+	private consentGeneration=0;
+	private controller:AbortController|undefined;
 	private timer:ReturnType<typeof setTimeout>|undefined;
 	constructor(private readonly options:Options){
 		this.prefix="telemetry:v1:"+options.app+":"+(options.environment||"production")+":";
@@ -91,6 +93,7 @@ export class Telemetry {
 	}
 	/** Explicit user choice persists across restarts. Disabling drops unsent events and rotates identity on re-enable. */
 	setEnabled(value:boolean){
+		if(!value){this.consentGeneration++;this.controller?.abort();this.retryAt=0;this.failures=0;}
 		this.enabled=value;
 		try{
 			if(!value){
@@ -108,12 +111,14 @@ export class Telemetry {
 		if(!this.enabled||!this.queue.length)return Promise.resolve();
 		if(this.inFlight)return this.inFlight;
 		if(Date.now()<this.retryAt){this.schedule(this.retryAt-Date.now());return Promise.resolve();}
-		this.inFlight=this.flushOnce().catch(()=>{
+		const generation=this.consentGeneration;
+		this.inFlight=this.flushOnce(generation).catch(()=>{
+			if(!this.enabled||generation!==this.consentGeneration)return;
 			this.failures++;this.retryAt=Date.now()+Math.min(3600000,1000*2**Math.min(this.failures,12))+Math.random()*1000;
 		}).finally(()=>{this.inFlight=undefined;if(this.enabled&&this.queue.length)this.schedule(1000);});
 		return this.inFlight;
 	}
-	private async flushOnce(){
+	private async flushOnce(generation:number){
 		const o=this.options;
 		if(!o.endpoint.startsWith("https://"))throw new Error("HTTPS required");
 		this.persist();
@@ -128,9 +133,15 @@ export class Telemetry {
 		while(batch.length>1&&clear().length>16384)batch.pop();
 		if(clear().length>16384){this.queue.shift();this.persist();return;}
 		const encrypted=await this.crypt.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:encode.encode("telemetry:v1:"+kid+":POST:/v1/ingest"),tagLength:128},key,clear());
-		if(!this.enabled)return;
-		const r=await this.send(o.endpoint.replace(/\/$/,"")+"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({v:1,kid,nonce:b64(nonce),ciphertext:b64(new Uint8Array(encrypted))}),signal:AbortSignal.timeout(10000),credentials:"omit"});
-		if(!this.enabled)return;
+		if(!this.enabled||generation!==this.consentGeneration)return;
+		const controller=new AbortController();
+		this.controller=controller;
+		const timeout=setTimeout(()=>controller.abort(),10000);
+		let r:Response;
+		try{
+			r=await this.send(o.endpoint.replace(/\/$/,"")+"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({v:1,kid,nonce:b64(nonce),ciphertext:b64(new Uint8Array(encrypted))}),signal:controller.signal,credentials:"omit"});
+		}finally{clearTimeout(timeout);if(this.controller===controller)this.controller=undefined;}
+		if(!this.enabled||generation!==this.consentGeneration)return;
 		if(r.status===202||[400,413,415].includes(r.status)){
 			const ids=new Set(batch.map(e=>e.id));this.queue=this.queue.filter(e=>!ids.has(e.id));this.failures=0;this.retryAt=0;this.persist();return;
 		}

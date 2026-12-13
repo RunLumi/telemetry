@@ -23,6 +23,7 @@ const schema = [
 		PRIMARY KEY(app,env,event_id))`,
 	`CREATE INDEX IF NOT EXISTS factory_events_day ON factory_events(app,env,day)`,
 	`CREATE INDEX IF NOT EXISTS factory_events_received ON factory_events(received_day)`,
+	`CREATE INDEX IF NOT EXISTS factory_events_install ON factory_events(app,env,uid)`,
 	`CREATE TABLE IF NOT EXISTS factory_active (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, uid TEXT NOT NULL, PRIMARY KEY(app,env,day,uid))`,
 	`CREATE INDEX IF NOT EXISTS factory_active_day ON factory_active(day)`,
 	`CREATE TABLE IF NOT EXISTS factory_installs (app TEXT NOT NULL, env TEXT NOT NULL, uid TEXT NOT NULL, first_day TEXT NOT NULL, last_day TEXT NOT NULL, PRIMARY KEY(app,env,uid))`,
@@ -265,8 +266,8 @@ export async function pruneFactory(env:Bindings){
 	const now=Date.now();
 	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2]] as const){
 		for(let i=0;i<8;i++){
-			const result=await env.DB.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column}<? LIMIT 5000)`).bind(dayOf(now-days*DAY)).run();
-			if(result.meta.changes<5000)break;
+			const result=await env.DB.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column}<? LIMIT 15000)`).bind(dayOf(now-days*DAY)).run();
+			if(result.meta.changes<15000)break;
 		}
 	}
 }
