@@ -101,7 +101,8 @@ export async function operations(db:D1Database,now:number){
 	const apps=await db.prepare("SELECT count(*) n,coalesce(sum(created_day=?),0) new_today FROM factory_apps").bind(today).first<{n:number;new_today:number}>();
 	const paused=await db.prepare("SELECT count(*) n FROM factory_controls WHERE paused=1").first<{n:number}>();
 	const recent=await db.prepare("SELECT max(received_day) latest FROM factory_events").first<{latest:string|null}>();
-	return {today,budget,apps:apps||{n:0,new_today:0},paused:paused?.n||0,latest:recent?.latest||null};
+	const audit=(await db.prepare("SELECT day,action,app,env FROM factory_audit ORDER BY id DESC LIMIT 30").all<{day:string;action:string;app:string;env:string}>()).results;
+	return {today,budget,apps:apps||{n:0,new_today:0},paused:paused?.n||0,latest:recent?.latest||null,audit};
 }
 export type Operations=Awaited<ReturnType<typeof operations>>;
 export function csvCell(value:unknown):string{

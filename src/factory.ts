@@ -2,7 +2,8 @@
 import type { Bindings } from "./types.ts";
 import { checkIp } from "./guard.ts";
 import {appStats,portfolio,operations,parseRange,csvRows,growth} from "./factory-queries.ts";
-import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
+import {appPage,portfolioPage,operationsPage,loginPage} from "./factory-dashboard.ts";
+import {role,checkPassword,createSession,clearSession,allowLogin} from "./factory-auth.ts";
 import {pwaAsset} from "./factory-pwa.ts";
 
 const DAY = 86400000;
@@ -17,6 +18,8 @@ const environments = new Set(["production","development","staging"]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const schema = [
+	`CREATE TABLE IF NOT EXISTS factory_audit (id INTEGER PRIMARY KEY, day TEXT NOT NULL, action TEXT NOT NULL, app TEXT NOT NULL, env TEXT NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS factory_audit_day ON factory_audit(day)`,
 	`CREATE TABLE IF NOT EXISTS factory_deleted (app TEXT NOT NULL, env TEXT NOT NULL, uid TEXT NOT NULL, expires_day TEXT NOT NULL, PRIMARY KEY(app,env,uid))`,
 	`CREATE INDEX IF NOT EXISTS factory_deleted_expiry ON factory_deleted(expires_day)`,
 	`CREATE TABLE IF NOT EXISTS factory_controls (app TEXT NOT NULL, env TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), PRIMARY KEY(app,env))`,
@@ -182,19 +185,6 @@ async function ingest(req: Request, env: Bindings) {
 		return json({error:"storage unavailable"},503);
 	}
 }
-async function authorized(req: Request, env: Bindings) {
-	if(!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return false;
-	const header=req.headers.get("authorization")||"";
-	let token="";
-	if(header.startsWith("Bearer ")) token=header.slice(7);
-	if(header.startsWith("Basic ")){
-		try{const v=atob(header.slice(6));if(v.startsWith("telemetry:"))token=v.slice(10);}catch{}
-	}
-	const a=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(token)));
-	const b=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(env.FACTORY_ADMIN_TOKEN)));
-	let diff=0;for(let i=0;i<a.length;i++)diff|=a[i]^b[i];
-	return diff===0;
-}
 // Action-bound CSRF token; operator authentication is still required.
 async function csrf(env:Bindings,app:string,environment:string,slot:number){
 	const key=await crypto.subtle.importKey("raw",encoder.encode(env.FACTORY_ADMIN_TOKEN||""),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
@@ -237,7 +227,27 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		}
 		return json({error:"method not allowed"},405);
 	}
-	if(!await authorized(req,env))return json({error:"unauthorized"},401,{"www-authenticate":'Basic realm="Telemetry", charset="UTF-8"'});
+	if(url.pathname==="/login"&&req.method==="GET")return loginPage();
+	if(url.pathname==="/login"&&req.method==="POST"){
+		if(req.headers.get("origin")!==url.origin)return json({error:"same-origin form required"},403);
+		if(!allowLogin(req.headers.get("cf-connecting-ip")||"unknown"))return loginPage("Too many attempts. Try again later.",429);
+		if(!(req.headers.get("content-type")||"").startsWith("application/x-www-form-urlencoded"))return json({error:"form required"},415);
+		const raw=await capped(req);
+		let form:URLSearchParams;
+		try{if(!raw)throw Error();form=new URLSearchParams(decoder.decode(raw));}catch{return loginPage("Invalid request.",400);}
+		if(!await checkPassword(env.FACTORY_ADMIN_TOKEN,form.get("password")||""))return loginPage("Invalid credentials.",401);
+		return new Response(null,{status:303,headers:{location:"/","set-cookie":await createSession(env.FACTORY_ADMIN_TOKEN!),"cache-control":"no-store"}});
+	}
+	const access=await role(req,env);
+	if(!access){
+		if(req.method==="GET"&&["/","/app","/admin/operations"].includes(url.pathname)&&!req.headers.get("authorization")&&(req.headers.get("accept")||"").includes("text/html"))return loginPage();
+		return json({error:"unauthorized"},401);
+	}
+	if(access==="reader"&&(req.method!=="GET"||!["/v1/apps","/v1/stats","/v1/export"].includes(url.pathname)))return json({error:"admin required"},403);
+	if(url.pathname==="/logout"&&req.method==="POST"){
+		if(req.headers.get("origin")!==url.origin)return json({error:"same-origin form required"},403);
+		return new Response(null,{status:303,headers:{location:"/login","set-cookie":clearSession(),"cache-control":"no-store"}});
+	}
 	if(req.method==="POST"&&url.pathname==="/v1/delete-install"){
 		// Never accept ambient browser Basic credentials for mutations.
 		if(!(req.headers.get("authorization")||"").startsWith("Bearer "))return json({error:"bearer token required"},403);
@@ -251,7 +261,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		const b=await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify(["install",p.app,p.environment,p.install_id])));
 		const uid=Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
 		await init(env.DB);
-		await env.DB.batch([env.DB.prepare("INSERT INTO factory_deleted VALUES (?,?,?,?) ON CONFLICT(app,env,uid) DO UPDATE SET expires_day=excluded.expires_day").bind(p.app,p.environment,uid,dayOf(Date.now()+8*DAY)),...["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid))]);
+		await env.DB.batch([env.DB.prepare("INSERT INTO factory_deleted VALUES (?,?,?,?) ON CONFLICT(app,env,uid) DO UPDATE SET expires_day=excluded.expires_day").bind(p.app,p.environment,uid,dayOf(Date.now()+8*DAY)),...["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid)),env.DB.prepare("INSERT INTO factory_audit(day,action,app,env) VALUES (?,?,?,?)").bind(dayOf(Date.now()),"delete_install",p.app,p.environment)]);
 		return json({deleted:true});
 	}
 	if(req.method==="POST"&&url.pathname==="/admin/app"){
@@ -266,7 +276,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		if(!await validCsrf(form.get("csrf")||"",env,app,environment))return json({error:"invalid or expired form token"},403);
 		await init(env.DB);
 		if(!await env.DB.prepare("SELECT app FROM factory_apps WHERE app=? AND env=?").bind(app,environment).first())return json({error:"app not found"},404);
-		await env.DB.prepare("INSERT INTO factory_controls(app,env,label,paused) VALUES (?,?,?,?) ON CONFLICT(app,env) DO UPDATE SET label=excluded.label,paused=excluded.paused").bind(app,environment,label,Number(paused==="paused")).run();
+		await env.DB.batch([env.DB.prepare("INSERT INTO factory_controls(app,env,label,paused) VALUES (?,?,?,?) ON CONFLICT(app,env) DO UPDATE SET label=excluded.label,paused=excluded.paused").bind(app,environment,label,Number(paused==="paused")),env.DB.prepare("INSERT INTO factory_audit(day,action,app,env) VALUES (?,?,?,?)").bind(dayOf(Date.now()),paused==="paused"?"pause_app":"save_app_settings",app,environment)]);
 		return new Response(null,{status:303,headers:{location:"/app?"+new URLSearchParams({app,environment}).toString(),"cache-control":"no-store"}});
 	}
 	if(req.method!=="GET")return json({error:"not found"},404);
@@ -305,8 +315,8 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 export async function pruneFactory(env:Bindings){
 	await init(env.DB);
 	const now=Date.now();
-	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2],["factory_deleted","expires_day",0]] as const){
-		for(let i=0;i<8;i++){
+	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2],["factory_deleted","expires_day",0],["factory_audit","day",90]] as const){
+		for(let i=0;i<7;i++){
 			const result=await env.DB.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column}<? LIMIT 15000)`).bind(dayOf(now-days*DAY)).run();
 			if(result.meta.changes<15000)break;
 		}

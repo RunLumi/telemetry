@@ -114,7 +114,7 @@ export class Telemetry {
 				this.options.storage.remove(this.prefix+"queue");this.options.storage.remove(this.prefix+"install");
 			}else{
 				this.options.storage.remove(this.prefix+"disabled");
-				if(!this.install){this.install=this.crypt.randomUUID();this.options.storage.set(this.prefix+"install",this.install);}
+				if(!this.install){this.install=this.crypt.randomUUID();this.options.storage.set(this.prefix+"install",this.install);this.track("first_open");}
 			}
 		}catch{this.enabled=false;}
 	}
@@ -135,7 +135,7 @@ export class Telemetry {
 		const o=this.options;
 		if(!o.endpoint.startsWith("https://"))throw new Error("HTTPS required");
 		this.persist();
-		if(this.losses>0&&this.active){const count=this.losses;this.losses=0;this.track("telemetry_queue_loss",{dropped_count:count});}
+		if(this.losses>0&&this.active&&this.queue.some(e=>e.name!=="telemetry_queue_loss")){const count=this.losses;this.losses=0;this.track("telemetry_queue_loss",{dropped_count:count});}
 		const batch=this.queue.slice(0,25);
 		if(!batch.length)return;
 		const kid=o.kid||"v1";
@@ -157,7 +157,7 @@ export class Telemetry {
 		}finally{clearTimeout(timeout);if(this.controller===controller)this.controller=undefined;}
 		if(!this.enabled||generation!==this.consentGeneration)return;
 		if(r.status===202||[400,413,415].includes(r.status)){
-			if(r.status!==202)this.losses+=batch.length;
+			if(r.status!==202)this.losses+=batch.filter(e=>e.name!=="telemetry_queue_loss").length;
 			else try{const ack=await r.json() as {rejected?:number};if(typeof ack.rejected==="number"&&ack.rejected>0)this.losses+=Math.min(batch.length,ack.rejected);}catch{}
 			if(!this.enabled||generation!==this.consentGeneration)return;
 			const ids=new Set(batch.map(e=>e.id));this.queue=this.queue.filter(e=>!ids.has(e.id));this.failures=0;this.retryAt=0;this.persist();return;

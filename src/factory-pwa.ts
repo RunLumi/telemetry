@@ -5,7 +5,7 @@ self.addEventListener("install",event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));
 self.addEventListener("fetch",event=>{
   const r=event.request,u=new URL(r.url);
-  if(r.mode!=="navigate"||r.method!=="GET"||u.origin!==self.location.origin||!(u.pathname==="/"||u.pathname==="/app"||u.pathname==="/admin/operations"))return;
+  if(r.mode!=="navigate"||r.method!=="GET"||u.origin!==self.location.origin||!(u.pathname==="/"||u.pathname==="/app"||u.pathname==="/admin/operations"||u.pathname==="/login"))return;
   event.respondWith(fetch(r,{cache:"no-store"}).catch(()=>new Response(OFFLINE,{status:503,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}})));
 });
 const OFFLINE="<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><meta charset='utf-8'><title>Telemetry offline</title><style>body{background:#0e1523;color:#e7edf7;font:16px system-ui;max-width:30rem;margin:15vh auto;padding:1.5rem}a{color:#8aafff}</style><h1>You're offline</h1><p>Private analytics are never stored for offline viewing. Reconnect to access your portfolio.</p><a href='/'>Try again</a></html>";
