@@ -39,7 +39,7 @@ export class Telemetry {
 	private timer:ReturnType<typeof setTimeout>|undefined;
 	constructor(private readonly options:Options){
 		this.prefix="telemetry:v1:"+options.app+":"+(options.environment||"production")+":";
-		this.crypt=options.crypto||globalThis.crypto;
+		this.crypt=options.crypto||(globalThis as unknown as {crypto:Crypto}).crypto;
 		this.send=options.fetch||globalThis.fetch.bind(globalThis);
 		this.enabled=options.enabled===true; // explicit consent/policy decision
 		try{

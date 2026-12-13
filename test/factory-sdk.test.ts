@@ -34,7 +34,7 @@ test("opt-out while encrypting prevents a stale batch from sending even after re
 	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
 	let release!:()=>void;
 	const gate=new Promise<void>(r=>{release=r;});
-	const native=globalThis.crypto;
+	const native=(globalThis as unknown as {crypto:Crypto}).crypto;
 	const subtle=new Proxy(native.subtle,{get(target,p){
 		if(p==="encrypt")return async (...args:Parameters<SubtleCrypto["encrypt"]>)=>{await gate;return target.encrypt(...args);};
 		const value=Reflect.get(target,p);
@@ -42,7 +42,7 @@ test("opt-out while encrypting prevents a stale batch from sending even after re
 	}});
 	const fakeCrypto={subtle,randomUUID:()=>native.randomUUID(),getRandomValues:native.getRandomValues.bind(native)} as unknown as Crypto;
 	let sends=0;
-	const client=new Telemetry({enabled:true,endpoint:"https://telemetry.test",key:"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",app:"com.runlumi.optout",platform:"web",storage,crypto:fakeCrypto,fetch:(async()=>{sends++;return new Response("{}",{status:202});}) as typeof fetch});
+	const client=new Telemetry({enabled:true,endpoint:"https://telemetry.test",key:"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",app:"com.runlumi.optout",platform:"web",storage,crypto:fakeCrypto,fetch:(async()=>{sends++;return new Response("{}",{status:202});}) as unknown as typeof fetch});
 	const pending=client.flush();
 	client.setEnabled(false);
 	client.setEnabled(true);
