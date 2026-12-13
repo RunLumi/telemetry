@@ -3,7 +3,8 @@ import {Telemetry,type Options} from "./index.ts";
 /** Browser adapter. Supply a stable manifest app ID; never derive identity from a URL query. */
 export function startWeb(options:Omit<Options,"storage"|"platform">){
 	const storage={get:(k:string)=>localStorage.getItem(k),set:(k:string,v:string)=>localStorage.setItem(k,v),remove:(k:string)=>localStorage.removeItem(k)};
-	const client=new Telemetry({...options,platform:"web",storage,locale:options.locale||navigator.language});
+	const dnt=navigator.doNotTrack==="1"||(navigator as Navigator & {globalPrivacyControl?:boolean}).globalPrivacyControl===true;
+	const client=new Telemetry({...options,enabled:options.enabled===true&&!dnt,platform:"web",storage,locale:options.locale||navigator.language,screen:options.screen||(window.innerWidth<640?"compact":window.innerWidth<1024?"medium":"large")});
 	let timer: ReturnType<typeof setTimeout>|undefined;
 	let active=false;
 	const stop=()=>{if(timer)clearTimeout(timer);timer=undefined;};

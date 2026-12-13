@@ -8,8 +8,9 @@ export interface Storage {
 	remove(key:string):void;
 }
 export type Property=string|number|boolean;
-type Event={id:string;install_id:string;session_id:string;name:string;occurred_at:number;props?:Record<string,Property>};
-export interface Options {
+type Metadata={version?:string;os?:string;device?:string;locale?:string;build?:string;sdk_version?:string;arch?:string;screen?:string;performance_tier?:string;distribution?:string};
+type Event={id:string;install_id:string;session_id:string;name:string;occurred_at:number;props?:Record<string,Property>;metadata?:Metadata};
+export interface Options extends Metadata {
 	endpoint:string;key:string;kid?:string;app:string;platform:"ios"|"android"|"macos"|"windows"|"linux"|"web"|"other";
 	environment?:"production"|"development"|"staging";version?:string;os?:string;device?:string;locale?:string;
 	storage:Storage;crypto?:Crypto;fetch?:typeof fetch;enabled?:boolean;
@@ -30,6 +31,9 @@ export class Telemetry {
 	private inFlight:Promise<void>|undefined;
 	private retryAt=0;
 	private failures=0;
+	private active=false;
+	private startedAt=0;
+	private losses=0;
 	private consentGeneration=0;
 	private controller:AbortController|undefined;
 	private timer:ReturnType<typeof setTimeout>|undefined;
@@ -52,27 +56,31 @@ export class Telemetry {
 	}
 	private persist(){
 		const cutoff=Date.now()-7*DAY;
+		const before=this.queue.length;
 		this.queue=this.queue.filter(e=>e.occurred_at>=cutoff).slice(-LIMIT);
 		while(this.queue.length&&encode.encode(JSON.stringify(this.queue)).length>MAX_QUEUE)this.queue.shift();
+		this.losses+=before-this.queue.length;
 		this.options.storage.set(this.prefix+"queue",JSON.stringify(this.queue));
 	}
 	/** Call on foreground, including when a native app resumes. */
 	foreground(){
-		if(!this.enabled)return;
+		if(!this.enabled||this.active)return;
 		try{
+			this.active=true;this.startedAt=Date.now();
 			this.session=this.crypt.randomUUID();this.activeDay=new Date().toISOString().slice(0,10);
 			this.track("session_start");void this.flush();
 		}catch{}
 	}
 	/** Call on foreground timer/activity if the app stays open across UTC midnight. */
 	heartbeat(){
-		if(!this.enabled)return;
+		if(!this.enabled||!this.active)return;
 		const today=new Date().toISOString().slice(0,10);
 		if(today!==this.activeDay){this.activeDay=today;this.track("active_day");}
 	}
 	background(){
-		if(!this.enabled)return;
-		this.track("session_end");void this.flush();
+		if(!this.enabled||!this.active)return;
+		this.active=false;
+		this.track("session_end",{duration_seconds:Math.max(0,Math.round((Date.now()-this.startedAt)/1000))});this.session="";void this.flush();
 	}
 	track(name:string,props?:Record<string,Property>){
 		if(!this.enabled||!this.install||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))return;
@@ -80,10 +88,13 @@ export class Telemetry {
 			const safe:Record<string,Property>={};
 			for(const [k,v] of Object.entries(props||{})){
 				if(Object.keys(safe).length>=8)break;
-				if(!["feature","level","duration_seconds","error_code","currency","amount_minor","source","placement","achievement","result","reason","step"].includes(k))continue;
+				if(!["feature","level","duration_seconds","duration_ms","error_code","currency","amount_minor","amount_micros","precision","source","placement","achievement","result","reason","step","transaction_id","dropped_count"].includes(k))continue;
+				if(k==="transaction_id"){if((name==="purchase_completed"||name==="ad_impression")&&typeof v==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(v))safe[k]=v;continue;}
 				if(typeof v==="boolean"||(typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e12)||(typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v)))safe[k]=v;
 			}
-			this.queue.push({id:this.crypt.randomUUID(),install_id:this.install,session_id:this.session,name,occurred_at:Date.now(),props:safe});this.persist();
+			const o=this.options;
+			const metadata={version:o.version,os:o.os,device:o.device,locale:o.locale,build:o.build,sdk_version:o.sdk_version||"1.0.0-preview",arch:o.arch,screen:o.screen,performance_tier:o.performance_tier,distribution:o.distribution};
+			this.queue.push({id:this.crypt.randomUUID(),install_id:this.install,session_id:this.session,name,occurred_at:Date.now(),props:safe,metadata});this.persist();
 			this.schedule(3000);
 		}catch{}
 	}
@@ -98,7 +109,7 @@ export class Telemetry {
 		try{
 			if(!value){
 				if(this.timer)clearTimeout(this.timer);this.timer=undefined;
-				this.queue=[];this.install="";this.session="";
+				this.queue=[];this.install="";this.session="";this.active=false;this.losses=0;
 				this.options.storage.set(this.prefix+"disabled","1");
 				this.options.storage.remove(this.prefix+"queue");this.options.storage.remove(this.prefix+"install");
 			}else{
@@ -107,6 +118,8 @@ export class Telemetry {
 			}
 		}catch{this.enabled=false;}
 	}
+	/** Expose only through an explicit user privacy action; never log or send to support automatically. */
+	installationIdForPrivacy():string|null{return this.install||null;}
 	flush():Promise<void>{
 		if(!this.enabled||!this.queue.length)return Promise.resolve();
 		if(this.inFlight)return this.inFlight;
@@ -122,6 +135,7 @@ export class Telemetry {
 		const o=this.options;
 		if(!o.endpoint.startsWith("https://"))throw new Error("HTTPS required");
 		this.persist();
+		if(this.losses>0&&this.active){const count=this.losses;this.losses=0;this.track("telemetry_queue_loss",{dropped_count:count});}
 		const batch=this.queue.slice(0,25);
 		if(!batch.length)return;
 		const kid=o.kid||"v1";
@@ -131,7 +145,7 @@ export class Telemetry {
 		const key=await this.crypt.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]);
 		const clear=()=>encode.encode(JSON.stringify({app:o.app,environment:o.environment||"production",platform:o.platform,version:o.version,os:o.os,device:o.device,locale:o.locale,events:batch}));
 		while(batch.length>1&&clear().length>16384)batch.pop();
-		if(clear().length>16384){this.queue.shift();this.persist();return;}
+		if(clear().length>16384){this.queue.shift();this.losses++;this.persist();return;}
 		const encrypted=await this.crypt.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:encode.encode("telemetry:v1:"+kid+":POST:/v1/ingest"),tagLength:128},key,clear());
 		if(!this.enabled||generation!==this.consentGeneration)return;
 		const controller=new AbortController();
@@ -143,6 +157,9 @@ export class Telemetry {
 		}finally{clearTimeout(timeout);if(this.controller===controller)this.controller=undefined;}
 		if(!this.enabled||generation!==this.consentGeneration)return;
 		if(r.status===202||[400,413,415].includes(r.status)){
+			if(r.status!==202)this.losses+=batch.length;
+			else try{const ack=await r.json() as {rejected?:number};if(typeof ack.rejected==="number"&&ack.rejected>0)this.losses+=Math.min(batch.length,ack.rejected);}catch{}
+			if(!this.enabled||generation!==this.consentGeneration)return;
 			const ids=new Set(batch.map(e=>e.id));this.queue=this.queue.filter(e=>!ids.has(e.id));this.failures=0;this.retryAt=0;this.persist();return;
 		}
 		if(r.status===429){

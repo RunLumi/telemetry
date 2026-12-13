@@ -7,7 +7,7 @@ export type PortfolioRow={app:string;env:string;label:string;paused:number;dau:n
 export type Point={day:string;dau:number;events:number};
 type Cohort={day:string;installs:number;d1:number;d7:number;d30:number;d90:number};
 type Breakdown={value:string;events:number;installs:number};
-export type Revenue={name:string;currency:string;amount_minor:number;reports:number};
+export type Revenue={name:string;currency:string;unit:string;precision:string;amount:number;reports:number};
 export type Retention={day:number;eligible:number;returned:number;rate:number|null};
 export function fillDays(now:number,days:Range,rows:Point[]):Point[]{
 	const map=new Map(rows.map(r=>[r.day,r]));
@@ -42,7 +42,8 @@ export async function portfolio(db:D1Database,now:number,env:string,q:string,day
 	const events=(await db.prepare(`SELECT d.day,count(*) events FROM factory_events d JOIN factory_apps a ON d.app=a.app AND d.env=a.env
 		LEFT JOIN factory_controls c ON c.app=a.app AND c.env=a.env WHERE d.day BETWEEN ? AND ? AND ${filter} GROUP BY d.day`).bind(from,today,...args).all<{day:string;events:number}>()).results;
 	const em=new Map(events.map(r=>[r.day,r.events]));
-	const series=fillDays(now,days,active.map(r=>({...r,events:em.get(r.day)||0})));
+	const am=new Map(active.map(r=>[r.day,r.dau]));
+	const series=fillDays(now,days,[...new Set([...am.keys(),...em.keys()])].map(day=>({day,dau:am.get(day)||0,events:em.get(day)||0})));
 	const totals=rows.reduce((a,r)=>({dau:a.dau+r.dau,wau:a.wau+r.wau,mau:a.mau+r.mau,recent:a.recent+r.recent,previous:a.previous+r.previous}),{dau:0,wau:0,mau:0,recent:0,previous:0});
 	return {today,from,days,environment:env,query:q,apps:rows,series,totals};
 }
@@ -52,7 +53,8 @@ export async function appStats(db:D1Database,app:string,env:string,now:number,da
 	const active=(await db.prepare("SELECT day,count(*) dau FROM factory_active WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY day").bind(app,env,from,today).all<{day:string;dau:number}>()).results;
 	const events=(await db.prepare("SELECT day,count(*) events FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY day").bind(app,env,from,today).all<{day:string;events:number}>()).results;
 	const em=new Map(events.map(r=>[r.day,r.events]));
-	const series=fillDays(now,days,active.map(r=>({...r,events:em.get(r.day)||0})));
+	const am=new Map(active.map(r=>[r.day,r.dau]));
+	const series=fillDays(now,days,[...new Set([...am.keys(),...em.keys()])].map(day=>({day,dau:am.get(day)||0,events:em.get(day)||0})));
 	const newInstalls=await db.prepare("SELECT count(*) n FROM factory_installs WHERE app=? AND env=? AND first_day BETWEEN ? AND ?").bind(app,env,from,today).first<{n:number}>();
 	const cohorts=(await db.prepare(`SELECT i.first_day day,count(*) installs,count(a1.uid) d1,count(a7.uid) d7,count(a30.uid) d30,count(a90.uid) d90 FROM factory_installs i
 		LEFT JOIN factory_active a1 ON a1.app=i.app AND a1.env=i.env AND a1.uid=i.uid AND a1.day=date(i.first_day,'+1 days')
@@ -67,11 +69,29 @@ export async function appStats(db:D1Database,app:string,env:string,now:number,da
 	}
 	const features=(await db.prepare(`SELECT json_extract(props,'$.feature') value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND name='feature_used' AND json_type(props,'$.feature')='text' GROUP BY value ORDER BY installs DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
 	const stages=(await db.prepare(`SELECT name value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND name IN ('first_open','onboarding_started','onboarding_completed','tutorial_completed','game_started','game_completed','paywall_viewed','purchase_completed','subscription_started','rewarded_ad_completed') GROUP BY name ORDER BY installs DESC,value`).bind(app,env,from,today).all<Breakdown>()).results;
-	const revenue=(await db.prepare(`SELECT name,upper(json_extract(props,'$.currency')) currency,sum(json_extract(props,'$.amount_minor')) amount_minor,count(*) reports FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND name IN ('purchase_completed','ad_impression') AND json_type(props,'$.amount_minor')='integer' AND json_extract(props,'$.amount_minor')>=0 AND upper(json_extract(props,'$.currency')) GLOB '[A-Z][A-Z][A-Z]' GROUP BY name,currency ORDER BY name,currency LIMIT 100`).bind(app,env,from,today).all<Revenue>()).results;
+	// Prefer micro-units per major currency unit; do not mix legacy minor units or currencies.
+	// Dedupe provider transaction identifiers (HMAC) across the retained event window.
+	const revenue=(await db.prepare(`WITH candidates AS (
+		SELECT name,upper(json_extract(props,'$.currency')) currency,
+		CASE WHEN json_type(props,'$.amount_micros')='integer' THEN 'micros' ELSE 'minor' END unit,
+		CASE WHEN json_type(props,'$.amount_micros')='integer' THEN json_extract(props,'$.amount_micros') ELSE json_extract(props,'$.amount_minor') END amount,
+		coalesce(json_extract(props,'$.precision'),'unknown') precision,day,
+		row_number() OVER (PARTITION BY name,coalesce(json_extract(props,'$._transaction'),event_id) ORDER BY day,event_id) rank
+		FROM factory_events WHERE app=? AND env=? AND name IN ('purchase_completed','ad_impression')
+		AND (json_type(props,'$.amount_micros')='integer' OR json_type(props,'$.amount_minor')='integer'))
+		SELECT name,currency,unit,precision,sum(amount) amount,count(*) reports FROM candidates WHERE rank=1 AND amount>=0 AND currency GLOB '[A-Z][A-Z][A-Z]' AND day BETWEEN ? AND ? GROUP BY name,currency,unit,precision ORDER BY name,currency,unit,precision LIMIT 100`).bind(app,env,from,today).all<Revenue>()).results;
+	const quality=await db.prepare(`SELECT count(*) accepted,
+		coalesce(sum(CASE WHEN received_day>day THEN 1 ELSE 0 END),0) delayed_day,
+		coalesce(sum(CASE WHEN json_extract(props,'$._clock_adjusted')=1 THEN 1 ELSE 0 END),0) clock_adjusted,
+		coalesce(sum(CASE WHEN name='telemetry_queue_loss' AND json_type(props,'$.dropped_count')='integer' THEN max(0,json_extract(props,'$.dropped_count')) ELSE 0 END),0) reported_queue_loss,
+		max(received_day) latest_receive_day FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?`).bind(app,env,from,today).first<{accepted:number;delayed_day:number;clock_adjusted:number;reported_queue_loss:number;latest_receive_day:string|null}>();
+	for(const field of ["build","sdk_version","arch","screen","performance_tier","distribution"]){
+		dimensions[field]=(await db.prepare(`SELECT json_extract(props,'$._${field}') value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND json_type(props,'$._${field}')='text' GROUP BY value ORDER BY events DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
+	}
 	const sessions=await db.prepare("SELECT count(DISTINCT CASE WHEN session<>'' THEN session END) n FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first<{n:number}>();
 	const control=await db.prepare("SELECT label,paused FROM factory_controls WHERE app=? AND env=?").bind(app,env).first<{label:string;paused:number}>();
 	const rangeActive=await db.prepare("SELECT count(DISTINCT uid) n FROM factory_active WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first<{n:number}>();
-	return {app,environment:env,label:control?.label||"",paused:!!control?.paused,today,from,days,totals:totals||{dau:0,wau:0,mau:0},series,new_installs:newInstalls||{n:0},retention,cohorts,dimensions,features,stages,sessions:sessions||{n:0},range_active:rangeActive?.n||0,revenue_estimates:revenue,revenue_note:"Unverified client reports, grouped by event and currency. Event dedupe is not transaction reconciliation.",definition:"Exact accepted installation counts; UTC. Today incomplete. First observed within retained history; late arrivals can revise counts. Retention uses mature cohorts in the last 120 days."};
+	return {app,environment:env,label:control?.label||"",paused:!!control?.paused,today,from,days,totals:totals||{dau:0,wau:0,mau:0},series,new_installs:newInstalls||{n:0},retention,cohorts,dimensions,features,stages,sessions:sessions||{n:0},range_active:rangeActive?.n||0,revenue_estimates:revenue,quality,revenue_note:"Unverified client reports; micro-units and legacy minor units are separate. Transaction-ID dedupe within retained events only; reconcile with store and ad-network reports.",definition:"Exact accepted installation counts; UTC. Today incomplete. First observed within retained history; late arrivals can revise counts. Retention uses mature cohorts in the last 120 days."};
 }
 export type Portfolio=Awaited<ReturnType<typeof portfolio>>;
 export type AppStats=Awaited<ReturnType<typeof appStats>>;

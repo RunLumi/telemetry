@@ -17,6 +17,8 @@ const environments = new Set(["production","development","staging"]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const schema = [
+	`CREATE TABLE IF NOT EXISTS factory_deleted (app TEXT NOT NULL, env TEXT NOT NULL, uid TEXT NOT NULL, expires_day TEXT NOT NULL, PRIMARY KEY(app,env,uid))`,
+	`CREATE INDEX IF NOT EXISTS factory_deleted_expiry ON factory_deleted(expires_day)`,
 	`CREATE TABLE IF NOT EXISTS factory_controls (app TEXT NOT NULL, env TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), PRIMARY KEY(app,env))`,
 	`CREATE INDEX IF NOT EXISTS factory_controls_paused ON factory_controls(paused)`,
 	`CREATE TABLE IF NOT EXISTS factory_apps (app TEXT NOT NULL, env TEXT NOT NULL, created_day TEXT NOT NULL, PRIMARY KEY(app,env))`,
@@ -33,6 +35,7 @@ const schema = [
 	`CREATE INDEX IF NOT EXISTS factory_active_day ON factory_active(day)`,
 	`CREATE TABLE IF NOT EXISTS factory_installs (app TEXT NOT NULL, env TEXT NOT NULL, uid TEXT NOT NULL, first_day TEXT NOT NULL, last_day TEXT NOT NULL, PRIMARY KEY(app,env,uid))`,
 	`CREATE INDEX IF NOT EXISTS factory_installs_last ON factory_installs(last_day)`,
+	`CREATE INDEX IF NOT EXISTS factory_installs_cohort ON factory_installs(app,env,first_day)`,
 	`CREATE TABLE IF NOT EXISTS factory_budget (day TEXT NOT NULL, scope TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(day,scope))`,
 	// Global limits are transactional across isolates; duplicates consume no event quota.
 	`CREATE TRIGGER IF NOT EXISTS factory_event_paused BEFORE INSERT ON factory_events WHEN NOT EXISTS (SELECT 1 FROM factory_events WHERE app=NEW.app AND env=NEW.env AND event_id=NEW.event_id) AND EXISTS (SELECT 1 FROM factory_controls WHERE app=NEW.app AND env=NEW.env AND paused=1) BEGIN SELECT RAISE(ABORT,'factory_paused'); END`,
@@ -105,19 +108,22 @@ async function decrypt(env: Bindings, outer: unknown): Promise<unknown> {
 	const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:nonce,additionalData:aad(kid),tagLength:128},key,ciphertext);
 	return JSON.parse(decoder.decode(plain));
 }
-const allowedProps = new Set(["feature","level","duration_seconds","error_code","currency","amount_minor","source","placement","achievement","result","reason","step"]);
-function props(x: unknown): string {
-	if(!record(x)) return "{}";
+const allowedProps = new Set(["feature","level","duration_seconds","duration_ms","error_code","currency","amount_minor","amount_micros","precision","source","placement","achievement","result","reason","step","dropped_count"]);
+function props(x: unknown): Record<string,string|number|boolean> {
+	if(!record(x)) return {};
 	const out: Record<string,string|number|boolean>={};
 	for(const [k,v] of Object.entries(x)){
 		if(!allowedProps.has(k)||Object.keys(out).length>=8) continue;
 		if(typeof v==="boolean"||(typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e12)) out[k]=v;
 		else if(typeof v==="string"&&code.test(v)) out[k]=v;
 	}
-	return JSON.stringify(out);
+	return out;
 }
-type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string};
+const metaKeys=["build","sdk_version","arch","screen","performance_tier","distribution"] as const;
+const distributions=new Set(["app_store","google_play","direct","microsoft_store","steam","testflight","other","unknown"]);
+type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string; version:string; os:string; device:string; locale:string};
 async function ingest(req: Request, env: Bindings) {
+	if(env.FACTORY_INGEST_DISABLED==="1")return json({error:"ingestion temporarily disabled"},503,{"retry-after":"3600"});
 	if(!env.FACTORY_KEYS||!env.FACTORY_HASH_KEY||!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return json({error:"factory not configured"},503);
 	const limit=checkIp(req.headers.get("cf-connecting-ip") || "unknown");
 	if(!limit.ok) return json({error:"rate limited"},429,{"retry-after":String(limit.retryAfter)});
@@ -142,17 +148,34 @@ async function ingest(req: Request, env: Bindings) {
 		return hit;
 	}
 	const events: Normal[]=[];
+	let rejected=0;
 	for(const e of p.events){
-		if(!record(e)||!str(e.id,uuid)||!str(e.install_id,uuid)||!str(e.name,code)||typeof e.occurred_at!=="number"||!Number.isSafeInteger(e.occurred_at)||e.occurred_at<now-7*DAY||e.occurred_at>now+300000||dayOf(e.occurred_at)>today) return json({error:"invalid or expired event"},400);
-		events.push({id:e.id as string,name:e.name as string,day:dayOf(e.occurred_at),uid:await hash("install",e.install_id as string),session:str(e.session_id,uuid)?await hash("session",e.session_id as string):"",props:props(e.props)});
+		if(!record(e)||!str(e.id,uuid)||!str(e.install_id,uuid)||!str(e.name,code)||typeof e.occurred_at!=="number"||!Number.isSafeInteger(e.occurred_at)||e.occurred_at<now-7*DAY||e.occurred_at>now+300000){rejected++;continue;}
+		// Minor clock skew across midnight is clamped to receipt day, never future activity.
+		const eventMs=Math.min(e.occurred_at,now);
+		const meta=record(e.metadata)?e.metadata:p;
+		const clean=props(e.props);
+		for(const field of metaKeys){
+			const value=str(meta[field],code);
+			if(value&&(field!=="distribution"||distributions.has(value)))clean["_"+field]=value;
+		}
+		if(e.occurred_at>now)clean._clock_adjusted=true;
+		if(now-eventMs>DAY)clean._delayed=true;
+		if((e.name==="purchase_completed"||e.name==="ad_impression")&&record(e.props)){
+			const tx=str(e.props.transaction_id,/^[A-Za-z0-9._:-]{1,200}$/);
+			if(tx)clean._transaction=await hash("revenue:"+e.name+":"+String(clean.source||"unknown"),tx);
+		}
+		const uid=await hash("install",e.install_id as string);
+		events.push({id:e.id as string,name:e.name as string,day:dayOf(eventMs),uid,session:str(e.session_id,uuid)?await hash("session",e.session_id as string):"",props:JSON.stringify(clean),version:str(meta.version,code),os:str(meta.os,code),device:str(meta.device,code),locale:str(meta.locale,/^[a-zA-Z0-9-]{1,24}$/)});
 	}
+	if(!events.length)return json({error:"no valid events",rejected},400);
 	const cf=req.cf as {country?:unknown}|undefined;
 	const country=str(cf?.country,/^[A-Z]{2}$/);
 	await init(env.DB);
 	try{
-		const results=await env.DB.batch(events.map(e=>env.DB.prepare("INSERT INTO factory_events(app,env,event_id,uid,day,received_day,name,platform,version,os,device,country,locale,session,props) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app,env,event_id) DO NOTHING").bind(app,environment,e.id,e.uid,e.day,today,e.name,platform,str(p.version,code),str(p.os,code),str(p.device,code),country,str(p.locale,/^[a-zA-Z0-9-]{1,24}$/),e.session,e.props)));
+		const results=await env.DB.batch(events.map(e=>env.DB.prepare("INSERT INTO factory_events(app,env,event_id,uid,day,received_day,name,platform,version,os,device,country,locale,session,props) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM factory_deleted WHERE app=? AND env=? AND uid=? AND expires_day>=?) ON CONFLICT(app,env,event_id) DO NOTHING").bind(app,environment,e.id,e.uid,e.day,today,e.name,platform,e.version,e.os,e.device,country,e.locale,e.session,e.props,app,environment,e.uid,today)));
 		const accepted=results.reduce((n,r)=>n+(r.meta.changes>0?1:0),0);
-		return json({accepted,duplicates:events.length-accepted},202);
+		return json({accepted,duplicates:events.length-accepted,...(rejected?{rejected}:{} )},202);
 	}catch(e){
 		if(String(e).includes("factory_paused")) return json({error:"app ingestion paused"},429,{"retry-after":"3600"});
 		if(String(e).includes("factory_quota")) return json({error:"daily quota reached"},429,{"retry-after":String(Math.ceil((Date.parse(today+"T00:00:00Z")+DAY-now)/1000))});
@@ -228,7 +251,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		const b=await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify(["install",p.app,p.environment,p.install_id])));
 		const uid=Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
 		await init(env.DB);
-		await env.DB.batch(["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid)));
+		await env.DB.batch([env.DB.prepare("INSERT INTO factory_deleted VALUES (?,?,?,?) ON CONFLICT(app,env,uid) DO UPDATE SET expires_day=excluded.expires_day").bind(p.app,p.environment,uid,dayOf(Date.now()+8*DAY)),...["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid))]);
 		return json({deleted:true});
 	}
 	if(req.method==="POST"&&url.pathname==="/admin/app"){
@@ -265,7 +288,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 	if(url.pathname==="/admin/operations"||url.pathname==="/v1/operations"){
 		const data=await operations(env.DB,now);
 		const kids=keyIds(env);
-		return url.pathname==="/v1/operations"?json({...data,key_ids:kids}):operationsPage(data,kids);
+		return url.pathname==="/v1/operations"?json({...data,key_ids:kids,ingestion_disabled:env.FACTORY_INGEST_DISABLED==="1"}):operationsPage(data,kids,env.FACTORY_INGEST_DISABLED==="1");
 	}
 	if(url.pathname==="/v1/stats"||url.pathname==="/app"||exportScope==="app"){
 		const app=url.searchParams.get("app")||"",environment=url.searchParams.get("environment")||"production";
@@ -282,7 +305,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 export async function pruneFactory(env:Bindings){
 	await init(env.DB);
 	const now=Date.now();
-	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2]] as const){
+	for(const [table,column,days] of [["factory_events","received_day",90],["factory_active","day",120],["factory_installs","last_day",120],["factory_budget","day",2],["factory_deleted","expires_day",0]] as const){
 		for(let i=0;i<8;i++){
 			const result=await env.DB.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column}<? LIMIT 15000)`).bind(dayOf(now-days*DAY)).run();
 			if(result.meta.changes<15000)break;
