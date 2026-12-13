@@ -1,6 +1,9 @@
 // Factory mode is isolated from legacy public routes and AE rollups.
 import type { Bindings } from "./types.ts";
 import { checkIp } from "./guard.ts";
+import {appStats,portfolio,operations,parseRange,csvRows,growth} from "./factory-queries.ts";
+import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
+import {pwaAsset} from "./factory-pwa.ts";
 
 const DAY = 86400000;
 const MAX_BATCH = 25;
@@ -14,6 +17,8 @@ const environments = new Set(["production","development","staging"]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const schema = [
+	`CREATE TABLE IF NOT EXISTS factory_controls (app TEXT NOT NULL, env TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), PRIMARY KEY(app,env))`,
+	`CREATE INDEX IF NOT EXISTS factory_controls_paused ON factory_controls(paused)`,
 	`CREATE TABLE IF NOT EXISTS factory_apps (app TEXT NOT NULL, env TEXT NOT NULL, created_day TEXT NOT NULL, PRIMARY KEY(app,env))`,
 	`CREATE TABLE IF NOT EXISTS factory_events (
 		app TEXT NOT NULL, env TEXT NOT NULL, event_id TEXT NOT NULL, uid TEXT NOT NULL,
@@ -30,6 +35,7 @@ const schema = [
 	`CREATE INDEX IF NOT EXISTS factory_installs_last ON factory_installs(last_day)`,
 	`CREATE TABLE IF NOT EXISTS factory_budget (day TEXT NOT NULL, scope TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(day,scope))`,
 	// Global limits are transactional across isolates; duplicates consume no event quota.
+	`CREATE TRIGGER IF NOT EXISTS factory_event_paused BEFORE INSERT ON factory_events WHEN NOT EXISTS (SELECT 1 FROM factory_events WHERE app=NEW.app AND env=NEW.env AND event_id=NEW.event_id) AND EXISTS (SELECT 1 FROM factory_controls WHERE app=NEW.app AND env=NEW.env AND paused=1) BEGIN SELECT RAISE(ABORT,'factory_paused'); END`,
 	`CREATE TRIGGER IF NOT EXISTS factory_event_guard BEFORE INSERT ON factory_events
 	WHEN NOT EXISTS (SELECT 1 FROM factory_events WHERE app=NEW.app AND env=NEW.env AND event_id=NEW.event_id)
 	BEGIN
@@ -148,6 +154,7 @@ async function ingest(req: Request, env: Bindings) {
 		const accepted=results.reduce((n,r)=>n+(r.meta.changes>0?1:0),0);
 		return json({accepted,duplicates:events.length-accepted},202);
 	}catch(e){
+		if(String(e).includes("factory_paused")) return json({error:"app ingestion paused"},429,{"retry-after":"3600"});
 		if(String(e).includes("factory_quota")) return json({error:"daily quota reached"},429,{"retry-after":String(Math.ceil((Date.parse(today+"T00:00:00Z")+DAY-now)/1000))});
 		return json({error:"storage unavailable"},503);
 	}
@@ -165,44 +172,36 @@ async function authorized(req: Request, env: Bindings) {
 	let diff=0;for(let i=0;i<a.length;i++)diff|=a[i]^b[i];
 	return diff===0;
 }
-async function portfolio(db:D1Database,today:string,from:string,week:string) {
-	return (await db.prepare(`SELECT a.app,a.env,
-		COUNT(DISTINCT CASE WHEN d.day=? THEN d.uid END) AS dau,
-		COUNT(DISTINCT CASE WHEN d.day>=? THEN d.uid END) AS wau,
-		COUNT(DISTINCT d.uid) AS mau
-		FROM factory_apps a LEFT JOIN factory_active d ON a.app=d.app AND a.env=d.env AND d.day BETWEEN ? AND ?
-		GROUP BY a.app,a.env ORDER BY mau DESC LIMIT 1000`).bind(today,week,from,today).all<{app:string;env:string;dau:number;wau:number;mau:number}>()).results;
+// Action-bound CSRF token; operator authentication is still required.
+async function csrf(env:Bindings,app:string,environment:string,slot:number){
+	const key=await crypto.subtle.importKey("raw",encoder.encode(env.FACTORY_ADMIN_TOKEN||""),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+	const sig=await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify(["app-settings",app,environment,slot])));
+	return Array.from(new Uint8Array(sig),v=>v.toString(16).padStart(2,"0")).join("");
 }
-async function stats(db:D1Database,app:string,env:string,now:number) {
-	const today=dayOf(now), from=dayOf(now-29*DAY),week=dayOf(now-6*DAY),cohortFrom=dayOf(now-119*DAY);
-	const totals=await db.prepare(`SELECT COUNT(DISTINCT CASE WHEN day=? THEN uid END) dau,COUNT(DISTINCT CASE WHEN day>=? THEN uid END) wau,COUNT(DISTINCT uid) mau FROM factory_active WHERE app=? AND env=? AND day BETWEEN ? AND ?`).bind(today,week,app,env,from,today).first();
-	const series=(await db.prepare(`SELECT day,count(*) dau FROM factory_active WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`).bind(app,env,from,today).all()).results;
-	const newInstalls=await db.prepare("SELECT count(*) n FROM factory_installs WHERE app=? AND env=? AND first_day BETWEEN ? AND ?").bind(app,env,from,today).first();
-	const retention=await Promise.all([1,7,30,90].map(async offset=>{
-		const matured=dayOf(now-(offset+1)*DAY);
-		const row=await db.prepare(`SELECT count(*) eligible, count(d.uid) returned FROM factory_installs i LEFT JOIN factory_active d ON d.app=i.app AND d.env=i.env AND d.uid=i.uid AND d.day=date(i.first_day,?)
-		WHERE i.app=? AND i.env=? AND i.first_day BETWEEN ? AND ?`).bind("+"+offset+" days",app,env,cohortFrom,matured).first<{eligible:number;returned:number}>();
-		return {day:offset,...row,rate:row?.eligible?row.returned/row.eligible:null};
-	}));
-	const dimensions:Record<string,unknown>={};
-	for(const col of ["name","platform","version","os","device","country","locale"]){
-		dimensions[col]=(await db.prepare(`SELECT ${col} value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY ${col} ORDER BY events DESC LIMIT 20`).bind(app,env,from,today).all()).results;
+async function validCsrf(token:string,env:Bindings,app:string,environment:string){
+	if(!/^[0-9a-f]{64}$/.test(token))return false;
+	const slot=Math.floor(Date.now()/3600000);
+	let ok=0;
+	for(const t of [slot,slot-1]){
+		const expected=await csrf(env,app,environment,t);
+		let diff=0;
+		for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^token.charCodeAt(i);
+		ok|=Number(diff===0);
 	}
-	const revenue=(await db.prepare(`SELECT name,upper(json_extract(props,'$.currency')) currency,
-		sum(json_extract(props,'$.amount_minor')) amount_minor,count(*) reports
-		FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?
-		AND name IN ('purchase_completed','ad_impression') AND json_type(props,'$.amount_minor')='integer'
-		AND json_extract(props,'$.amount_minor')>=0 AND length(json_extract(props,'$.currency'))=3
-		GROUP BY name,currency ORDER BY name,currency LIMIT 100`).bind(app,env,from,today).all()).results;
-	const sessions=await db.prepare("SELECT count(DISTINCT CASE WHEN session<>'' THEN session END) n FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first();
-	return {app,environment:env,today,from,totals,series,new_installs:newInstalls,retention,dimensions,sessions,revenue_estimates:revenue,revenue_note:"Unverified client reports; separate currencies and revenue sources; event IDs only, not transaction reconciliation.",definition:"Exact distinct accepted installations, UTC, trailing 30 days. Today incomplete; late events may revise cohorts. New installations are first observed within retained history."};
+	return ok===1;
 }
-const esc=(s:string)=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-function page(title:string,body:string){
-	return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title><style>body{font:16px system-ui;margin:2rem auto;padding:0 1rem;max-width:960px;color:#152231}table{border-collapse:collapse;width:100%}td,th{padding:.7rem;border-bottom:1px solid #d9e0e6;text-align:left}a{color:#1458a0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>'+esc(title)+'</h1>'+body+'</html>',{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'","x-content-type-options":"nosniff","referrer-policy":"no-referrer"}});
+function keyIds(env:Bindings){
+	try{
+		const keys:unknown=JSON.parse(env.FACTORY_KEYS||"{}");
+		return record(keys)?Object.keys(keys).filter(k=>kidPattern.test(k)).sort():[];
+	}catch{return [];}
+}
+function download(rows:unknown[][],filename:string){
+	return new Response(csvRows(rows),{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":'attachment; filename="'+filename+'"',"cache-control":"no-store","x-content-type-options":"nosniff"}});
 }
 export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 	const url=new URL(req.url);
+	if(req.method==="GET"){const asset=await pwaAsset(url.pathname);if(asset)return asset;}
 	if(url.pathname==="/health"&&req.method==="GET")return json({status:env.FACTORY_KEYS&&env.FACTORY_HASH_KEY&&env.FACTORY_ADMIN_TOKEN?"configured":"unconfigured"});
 	if(url.pathname==="/v1/ingest"){
 		const cors={"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type","access-control-max-age":"3600"};
@@ -232,32 +231,51 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		await env.DB.batch(["factory_events","factory_active","factory_installs"].map(table=>env.DB.prepare(`DELETE FROM ${table} WHERE app=? AND env=? AND uid=?`).bind(p.app,p.environment,uid)));
 		return json({deleted:true});
 	}
+	if(req.method==="POST"&&url.pathname==="/admin/app"){
+		if(req.headers.get("origin")!==url.origin)return json({error:"same-origin form required"},403);
+		if(!(req.headers.get("content-type")||"").startsWith("application/x-www-form-urlencoded"))return json({error:"form required"},415);
+		const raw=await capped(req);
+		if(!raw)return json({error:"invalid form"},400);
+		let form:URLSearchParams;
+		try{form=new URLSearchParams(decoder.decode(raw));}catch{return json({error:"invalid form"},400);}
+		const app=form.get("app")||"",environment=form.get("environment")||"",label=(form.get("label")||"").trim(),paused=form.get("paused")||"";
+		if(!appId.test(app)||!environments.has(environment)||label.length>80||/[\u0000-\u001f\u007f]/.test(label)||!["receiving","paused"].includes(paused))return json({error:"invalid settings"},400);
+		if(!await validCsrf(form.get("csrf")||"",env,app,environment))return json({error:"invalid or expired form token"},403);
+		await init(env.DB);
+		if(!await env.DB.prepare("SELECT app FROM factory_apps WHERE app=? AND env=?").bind(app,environment).first())return json({error:"app not found"},404);
+		await env.DB.prepare("INSERT INTO factory_controls(app,env,label,paused) VALUES (?,?,?,?) ON CONFLICT(app,env) DO UPDATE SET label=excluded.label,paused=excluded.paused").bind(app,environment,label,Number(paused==="paused")).run();
+		return new Response(null,{status:303,headers:{location:"/app?"+new URLSearchParams({app,environment}).toString(),"cache-control":"no-store"}});
+	}
 	if(req.method!=="GET")return json({error:"not found"},404);
 	await init(env.DB);
 	const now=Date.now(),today=dayOf(now);
-	if(url.pathname==="/"||url.pathname==="/v1/apps"){
-		const rows=await portfolio(env.DB,today,dayOf(now-29*DAY),dayOf(now-6*DAY));
-		if(url.pathname!=="/")return json({today,apps:rows});
-		return page("Telemetry · portfolio",'<p>Active installations · UTC · Today incomplete</p><table><thead><tr><th>App</th><th>Environment</th><th>DAU</th><th>WAU</th><th>MAU</th></tr></thead><tbody>'+rows.map(r=>'<tr><td><a href="/app?app='+encodeURIComponent(r.app)+'&amp;environment='+encodeURIComponent(r.env)+'">'+esc(r.app)+'</a></td><td>'+esc(r.env)+'</td><td>'+r.dau+'</td><td>'+r.wau+'</td><td>'+r.mau+'</td></tr>').join("")+'</tbody></table>');
+	const days=parseRange(url.searchParams.get("days"));
+	const envFilter=url.searchParams.get("environment")||(url.pathname==="/v1/apps"?"all":"production");
+	const q=(url.searchParams.get("q")||"").trim().slice(0,100);
+	const exportScope=url.pathname==="/v1/export"?url.searchParams.get("scope"):null;
+	if(url.pathname==="/"||url.pathname==="/v1/apps"||exportScope==="portfolio"||exportScope==="portfolio_daily"){
+		if(envFilter!=="all"&&!environments.has(envFilter))return json({error:"invalid environment"},400);
+		const data=await portfolio(env.DB,now,envFilter,q,days);
+		if(exportScope==="portfolio")return download([["app","environment","label","paused","dau_today_partial","wau","mau","recent_7_closed_days","previous_7_closed_days","growth_fraction"],...data.apps.map(r=>[r.app,r.env,r.label,r.paused,r.dau,r.wau,r.mau,r.recent,r.previous,growth(r.recent,r.previous)])],"telemetry-portfolio.csv");
+		if(exportScope==="portfolio_daily")return download([["day_utc","active_installations","accepted_events","partial"],...data.series.map(r=>[r.day,r.dau,r.events,r.day===today])],"telemetry-portfolio-daily.csv");
+		if(url.pathname==="/v1/apps")return json(data);
+		const sort=url.searchParams.get("sort")||"mau";
+		return portfolioPage(data,["mau","dau","growth","name"].includes(sort)?sort:"mau");
 	}
-	if(url.pathname==="/v1/stats"||url.pathname==="/app"){
+	if(url.pathname==="/admin/operations"||url.pathname==="/v1/operations"){
+		const data=await operations(env.DB,now);
+		const kids=keyIds(env);
+		return url.pathname==="/v1/operations"?json({...data,key_ids:kids}):operationsPage(data,kids);
+	}
+	if(url.pathname==="/v1/stats"||url.pathname==="/app"||exportScope==="app"){
 		const app=url.searchParams.get("app")||"",environment=url.searchParams.get("environment")||"production";
 		if(!appId.test(app)||!environments.has(environment))return json({error:"invalid app"},400);
 		const exists=await env.DB.prepare("SELECT app FROM factory_apps WHERE app=? AND env=?").bind(app,environment).first();
 		if(!exists)return json({error:"app not found"},404);
-		const data=await stats(env.DB,app,environment,now);
+		const data=await appStats(env.DB,app,environment,now,days);
+		if(exportScope==="app")return download([["day_utc","active_installations","accepted_events","partial"],...data.series.map(r=>[r.day,r.dau,r.events,r.day===today])],"telemetry-app-daily.csv");
 		if(url.pathname==="/v1/stats")return json(data);
-		const table=(title:string,rows:Record<string,unknown>[])=>{
-			if(!rows.length)return "<h2>"+esc(title)+"</h2><p>No data</p>";
-			const columns=Object.keys(rows[0]);
-			return "<h2>"+esc(title)+"</h2><table><thead><tr>"+columns.map(k=>"<th>"+esc(k)+"</th>").join("")+"</tr></thead><tbody>"+rows.map(r=>"<tr>"+columns.map(k=>"<td>"+esc(String(r[k]??"—"))+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
-		};
-		return page(app,'<p><a href="/">Portfolio</a> · '+esc(environment)+'</p><p>'+esc(data.definition)+'</p>'+
-			table("Active installations",[data.totals||{}])+table("Daily active installations",data.series)+
-			table("Retention",data.retention.map(r=>({offset:r.day,eligible:r.eligible,returned:r.returned,rate:r.rate===null?"—":(100*r.rate).toFixed(1)+"%"})))+
-			table("New installations (30 days)",[data.new_installs||{}])+table("Sessions (30 days)",[data.sessions||{}])+
-			Object.entries(data.dimensions).map(([k,v])=>table(k,v as Record<string,unknown>[])).join("")+
-			"<p>"+esc(data.revenue_note)+"</p>"+table("Revenue estimates",data.revenue_estimates));
+		return appPage(data,await csrf(env,app,environment,Math.floor(now/3600000)));
 	}
 	return json({error:"not found"},404);
 }
