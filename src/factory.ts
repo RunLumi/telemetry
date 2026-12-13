@@ -197,7 +197,17 @@ function page(title:string,body:string){
 export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 	const url=new URL(req.url);
 	if(url.pathname==="/health"&&req.method==="GET")return json({status:env.FACTORY_KEYS&&env.FACTORY_HASH_KEY&&env.FACTORY_ADMIN_TOKEN?"configured":"unconfigured"});
-	if(url.pathname==="/v1/ingest"&&req.method==="POST")return ingest(req,env);
+	if(url.pathname==="/v1/ingest"){
+		const cors={"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type","access-control-max-age":"3600"};
+		if(req.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+		if(req.method==="POST"){
+			const response=await ingest(req,env);
+			for(const [k,v] of Object.entries(cors))response.headers.set(k,v);
+			response.headers.set("access-control-expose-headers","retry-after");
+			return response;
+		}
+		return json({error:"method not allowed"},405);
+	}
 	if(!await authorized(req,env))return json({error:"unauthorized"},401,{"www-authenticate":'Basic realm="Telemetry", charset="UTF-8"'});
 	if(req.method!=="GET")return json({error:"not found"},404);
 	await init(env.DB);
