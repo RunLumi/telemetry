@@ -1,0 +1,8 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "nonce": "ICEiIyQlJicoKSor",
+  "kid": "vector",
+  "aad": "telemetry:v1:vector:POST:/v1/ingest",
+  "plaintext": "{\"app\":\"com.runlumi.vector\",\"environment\":\"production\",\"platform\":\"ios\",\"events\":[]}",
+  "ciphertext": "qRjHABy6ICx5Ey_gs22alaUkhbLx5QCaA4ROPmvvMH8c_Ipq40BbrjbHTOIqZnu9gV6F4fQeAUO-Dh5pKt14sPoc72L55Me6qQ-fQtUpSkPvzG55KhYQEUQl77Zk7-_RDnqI-A"
+}

@@ -13,7 +13,7 @@ test("reference client encrypted wire format interoperates with worker; opt-out 
 	env.FACTORY_ADMIN_TOKEN="test-token-not-for-production-01234567";
 	const map=new Map<string,string>();
 	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
-	const opts={endpoint:"https://telemetry.test",key,app:"com.runlumi.test",platform:"web" as const,storage,fetch:(async(input:RequestInfo|URL,init?:RequestInit)=>call(app,env,new URL(String(input)).pathname,init)) as typeof fetch};
+	const opts={enabled:true,endpoint:"https://telemetry.test",key,app:"com.runlumi.test",platform:"web" as const,storage,fetch:(async(input:RequestInfo|URL,init?:RequestInit)=>call(app,env,new URL(String(input)).pathname,init)) as typeof fetch};
 	const client=new Telemetry(opts);
 	client.foreground();
 	client.track("feature_used",{feature:"export"});

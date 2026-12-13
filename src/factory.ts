@@ -111,7 +111,7 @@ function props(x: unknown): string {
 }
 type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string};
 async function ingest(req: Request, env: Bindings) {
-	if(!env.FACTORY_KEYS||!env.FACTORY_HASH_KEY||!env.FACTORY_ADMIN_TOKEN) return json({error:"factory not configured"},503);
+	if(!env.FACTORY_KEYS||!env.FACTORY_HASH_KEY||!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return json({error:"factory not configured"},503);
 	const limit=checkIp(req.headers.get("cf-connecting-ip") || "unknown");
 	if(!limit.ok) return json({error:"rate limited"},429,{"retry-after":String(limit.retryAfter)});
 	if(req.headers.get("content-encoding") && req.headers.get("content-encoding")!=="identity") return json({error:"unsupported encoding"},415);
@@ -216,6 +216,9 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 	}
 	if(!await authorized(req,env))return json({error:"unauthorized"},401,{"www-authenticate":'Basic realm="Telemetry", charset="UTF-8"'});
 	if(req.method==="POST"&&url.pathname==="/v1/delete-install"){
+		// Never accept ambient browser Basic credentials for mutations.
+		if(!(req.headers.get("authorization")||"").startsWith("Bearer "))return json({error:"bearer token required"},403);
+		if(!(req.headers.get("content-type")||"").toLowerCase().includes("application/json"))return json({error:"JSON required"},415);
 		if(!env.FACTORY_HASH_KEY)return json({error:"factory not configured"},503);
 		const raw=await capped(req);
 		let p:unknown;

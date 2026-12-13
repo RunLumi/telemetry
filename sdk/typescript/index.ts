@@ -35,9 +35,10 @@ export class Telemetry {
 		this.prefix="telemetry:v1:"+options.app+":"+(options.environment||"production")+":";
 		this.crypt=options.crypto||globalThis.crypto;
 		this.send=options.fetch||globalThis.fetch.bind(globalThis);
-		this.enabled=options.enabled!==false;
+		this.enabled=options.enabled===true; // explicit consent/policy decision
 		try{
 			if(options.storage.get(this.prefix+"disabled")==="1")this.enabled=false;
+			if(!this.enabled){options.storage.remove(this.prefix+"queue");options.storage.remove(this.prefix+"install");}
 			if(this.enabled){
 				const saved=JSON.parse(options.storage.get(this.prefix+"queue")||"[]");
 				if(Array.isArray(saved))this.queue=saved.filter(x=>x&&typeof x.id==="string"&&typeof x.occurred_at==="number").slice(-LIMIT);

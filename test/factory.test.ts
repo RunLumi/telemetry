@@ -85,7 +85,7 @@ test("operator can delete a specific installation and all related activity",asyn
 	expect((await send(payload([ev(),ev(0,crypto.randomUUID(),crypto.randomUUID())]))).status).toBe(202);
 	const body=JSON.stringify({app:"com.runlumi.game",environment:"production",install_id:install});
 	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",body})).status).toBe(401);
-	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",headers:auth,body})).status).toBe(200);
+	expect((await call(app,f.env,"/v1/delete-install",{method:"POST",headers:{...auth,"content-type":"application/json"},body})).status).toBe(200);
 	const result=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number}};
 	expect(result.totals.dau).toBe(1);
 });
