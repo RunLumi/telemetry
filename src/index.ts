@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { factoryFetch, pruneFactory } from "./factory.ts";
 import { cors } from "hono/cors";
 import { ensureReady, projectExists } from "./db.ts";
 import { ADMIN_TOKEN_HEADER, handleIngest, handleOtlp } from "./ingest.ts";
@@ -15,6 +16,7 @@ import { baseUrl, isValidSlug } from "./util.ts";
 export const app = new Hono<App>();
 
 app.use("*", async (c, next) => {
+	if (c.env.TELEMETRY_MODE !== "legacy") return factoryFetch(c.req.raw, c.env);
 	await ensureReady(c.env.DB);
 	await next();
 });
@@ -60,6 +62,7 @@ app.get("/:proj", (c) => projectPage(c, c.req.param("proj")));
 export default {
 	fetch: app.fetch,
 	async scheduled(_controller, env, ctx) {
+		if (env.TELEMETRY_MODE !== "legacy") { ctx.waitUntil(pruneFactory(env)); return; }
 		await ensureReady(env.DB);
 		ctx.waitUntil(runRollup(env));
 	},
