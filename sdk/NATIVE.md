@@ -13,3 +13,31 @@ The Swift, Android Kotlin and C# files in this directory implement the encryptio
 - Native apps must run functional tests on real Apple, Android, and Unity target runtimes. These transport helpers do not satisfy M3 alone.
 
 Staging smoke: see scripts/factory-smoke.mjs. Set TELEMETRY_CONFIRM_STAGING=yes only for a dedicated test deployment. It sends one synthetic install, checks duplicate and unauthorized reads, then deletes the synthetic install.
+
+## Dart / Flutter (sdk/dart)
+
+`sdk/dart` is the package `runlumi_telemetry`. Unlike the Swift, Kotlin and C# files it is a full client with the same behavior as `sdk/typescript/index.ts`: consent gating, install, session and event UUIDs, a queue bounded at 500 events and 256 KiB, a seven day prune, retry with jitter and `Retry-After`, and opt-out that clears the queue. It is pure Dart and does not depend on Flutter.
+
+- Crypto: `package:pointycastle` (`GCMBlockCipher` with `AESEngine`), pure Dart, synchronous, so every platform including web uses one code path. It is checked against `protocol/vector.json` in `test/wire_test.dart`. The `cryptography` package was not chosen because its API is async and it needs `cryptography_flutter` for native speed, which this payload size does not justify. Transport is `package:http`.
+- Inject `TelemetryStorage` (synchronous reads, for example a preloaded `SharedPreferences`), `TelemetryTransport`, a clock, `Random` and a timer factory. There is no default storage, so pass one (`MemoryTelemetryStorage` is for tests).
+- The client starts disabled. Pass `enabled: true` only after the user opts in, and call `setEnabled(false)` on opt-out. Call `foreground()`, `heartbeat()` (about once a minute while foregrounded) and `background()` from the app lifecycle.
+- Differences from the TypeScript client: re-enabling consent emits `first_open` for the new install id, and the default `sdk_version` is `dart-1.0.0-preview`.
+- Not covered: real device runs, HTTP-date `Retry-After`, and background execution after the app is suspended (events wait in the queue until the next foreground).
+
+```dart
+final client = Telemetry(
+  options: const TelemetryOptions(
+    endpoint: 'https://telemetry.example.com',
+    key: String.fromEnvironment('TELEMETRY_KEY'),
+    kid: String.fromEnvironment('TELEMETRY_KID', defaultValue: 'v1'),
+    app: 'com.example.app',
+    platform: TelemetryPlatform.android,
+  ),
+  storage: storage, // your TelemetryStorage
+  enabled: userOptedIn,
+);
+client.foreground();
+client.track('feature_used', {'feature': 'export'});
+```
+
+Run the tests with `cd sdk/dart && dart pub get && dart test`.
