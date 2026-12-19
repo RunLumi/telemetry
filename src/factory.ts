@@ -122,6 +122,7 @@ function props(x: unknown): Record<string,string|number|boolean> {
 const metaKeys=["build","sdk_version","arch","screen","performance_tier","distribution"] as const;
 const distributions=new Set(["app_store","google_play","direct","microsoft_store","steam","testflight","other","unknown"]);
 type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string; version:string; os:string; device:string; locale:string};
+const build=(env: Bindings)=>({sha:env.BUILD_SHA,time:env.BUILD_TIME});
 async function ingest(req: Request, env: Bindings) {
 	if(env.FACTORY_INGEST_DISABLED==="1")return json({error:"ingestion temporarily disabled"},503,{"retry-after":"3600"});
 	if(!env.FACTORY_KEYS||!env.FACTORY_HASH_KEY||!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return json({error:"factory not configured"},503);
@@ -283,12 +284,12 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		if(exportScope==="portfolio_daily")return download([["day_utc","active_installations","accepted_events","partial"],...data.series.map(r=>[r.day,r.dau,r.events,r.day===today])],"telemetry-portfolio-daily.csv");
 		if(url.pathname==="/v1/apps")return json(data);
 		const sort=url.searchParams.get("sort")||"mau";
-		return portfolioPage(data,["mau","dau","growth","name"].includes(sort)?sort:"mau");
+		return portfolioPage(data,["mau","dau","growth","name"].includes(sort)?sort:"mau",build(env));
 	}
 	if(url.pathname==="/admin/operations"||url.pathname==="/v1/operations"){
 		const data=await operations(env.DB,now);
 		const kids=keyIds(env);
-		return url.pathname==="/v1/operations"?json({...data,key_ids:kids,ingestion_disabled:env.FACTORY_INGEST_DISABLED==="1"}):operationsPage(data,kids,env.FACTORY_INGEST_DISABLED==="1");
+		return url.pathname==="/v1/operations"?json({...data,key_ids:kids,ingestion_disabled:env.FACTORY_INGEST_DISABLED==="1"}):operationsPage(data,kids,env.FACTORY_INGEST_DISABLED==="1",build(env));
 	}
 	if(url.pathname==="/v1/stats"||url.pathname==="/app"||exportScope==="app"){
 		const app=url.searchParams.get("app")||"",environment=url.searchParams.get("environment")||"production";
@@ -298,7 +299,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		const data=await appStats(env.DB,app,environment,now,days);
 		if(exportScope==="app")return download([["day_utc","active_installations","accepted_events","partial"],...data.series.map(r=>[r.day,r.dau,r.events,r.day===today])],"telemetry-app-daily.csv");
 		if(url.pathname==="/v1/stats")return json(data);
-		return appPage(data,await csrf(env,app,environment,Math.floor(now/3600000)));
+		return appPage(data,await csrf(env,app,environment,Math.floor(now/3600000)),build(env));
 	}
 	return json({error:"not found"},404);
 }

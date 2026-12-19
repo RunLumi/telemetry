@@ -102,3 +102,37 @@ test("dashboard forms opt out of browser form restore, so a select always shows 
 		for(const form of forms) expect(form).toContain('autocomplete="off"');
 	}
 });
+
+test("dashboard footer shows the deployed git hash and build time, so a screenshot tells which build it is",async()=>{
+	f.env.BUILD_SHA="0123456789abcdef0123456789abcdef01234567";
+	f.env.BUILD_TIME="2026-12-19T16:40:00.000Z";
+	for(const path of ["/","/admin/operations"]){
+		const html=await (await read(path)).text();
+		expect(html).toContain('<footer class="build">');
+		expect(html).toContain("0123456");
+		expect(html).toContain("2026-12-19 16:40 UTC");
+		expect(html).toContain('src="/pwa/client.js?v=0123456"');
+	}
+	f.env.BUILD_SHA=undefined;f.env.BUILD_TIME=undefined;
+	const html=await (await read("/")).text();
+	expect(html).toContain("Build unknown");
+});
+
+test("dashboard script makes each select show the filter in use and apply on change",async()=>{
+	const {PWA_CLIENT}=await import("../src/factory-pwa.ts");
+	const handlers:Record<string,(e:{persisted:boolean})=>void>={};
+	const resets:string[]=[];const submits:string[]=[];
+	const form=(name:string)=>({reset:()=>resets.push(name),requestSubmit:()=>submits.push(name)});
+	const filters=form("filters"),settings=form("settings");
+	let change=()=>{};
+	const select={form:filters,addEventListener:(type:string,fn:()=>void)=>{if(type==="change")change=fn;}};
+	const doc={forms:[filters,settings],getElementById:()=>null,querySelectorAll:(q:string)=>q==="form.toolbar select"?[select]:[]};
+	const win={addEventListener:(type:string,fn:(e:{persisted:boolean})=>void)=>{handlers[type]=fn;}};
+	new Function("window","document","navigator","location",PWA_CLIENT)(win,doc,{},{reload:()=>{}});
+	// Browsers may restore an old option after load; pageshow puts every form back to the server's values.
+	handlers.pageshow!({persisted:false});
+	expect(resets).toEqual(["filters","settings"]);
+	// Picking an option applies it, so the dropdown never shows a filter the page is not using.
+	change();
+	expect(submits).toEqual(["filters"]);
+});

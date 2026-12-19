@@ -17,7 +17,13 @@ const button=document.getElementById("pwa-install");
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installPrompt=e;if(button)button.hidden=false;});
 button?.addEventListener("click",async()=>{if(!installPrompt)return;try{await installPrompt.prompt();await installPrompt.userChoice;}finally{installPrompt=undefined;button.hidden=true;}});
 window.addEventListener("appinstalled",()=>{installPrompt=undefined;if(button)button.hidden=true;});
-window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+window.addEventListener("pageshow",e=>{
+	if(e.persisted){location.reload();return;}
+	// Browsers may restore an older choice into a select after load. Put every form back to what the server rendered.
+	for(const form of document.forms)form.reset();
+});
+// A filter select applies as soon as it changes, so it never shows a filter the page is not using.
+for(const select of document.querySelectorAll("form.toolbar select"))select.addEventListener("change",()=>select.form.requestSubmit());
 `;
 const iconCache=new Map<number,Promise<Uint8Array>>();
 function join(parts:Uint8Array[]){const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let offset=0;for(const p of parts){out.set(p,offset);offset+=p.length;}return out;}

@@ -6,6 +6,8 @@ export interface Bindings {
 	FACTORY_HASH_KEY?: string;
 	FACTORY_ADMIN_TOKEN?: string;
 	FACTORY_INGEST_DISABLED?: string;
+	BUILD_SHA?: string;
+	BUILD_TIME?: string;
 	DB: D1Database;
 	EVENTS: AnalyticsEngineDataset;
 	ANALYTICS: AnalyticsSQLBinding;
