@@ -1,5 +1,7 @@
 # Factory mode — setup and protocol (preview)
 
+Adding telemetry to a product: see [ADOPTING.md](ADOPTING.md) for the checklist.
+
 This branch introduces a private, D1-only factory mode. Legacy upstream routes are isolated behind explicit TELEMETRY_MODE=legacy. Default factory mode fails closed without configuration. The reference TypeScript client and backend are not production-certified.
 
 ## Deployment
