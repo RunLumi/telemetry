@@ -89,3 +89,16 @@ test("operator can delete a specific installation and all related activity",asyn
 	const result=await (await read("/v1/stats?app=com.runlumi.game")).json() as {totals:{dau:number}};
 	expect(result.totals.dau).toBe(1);
 });
+
+test("dashboard forms opt out of browser form restore, so a select always shows the filter in use",async()=>{
+	// Browsers restore the last chosen <option> on reload. The portfolio then said "all" while it showed production only,
+	// and the app settings form could show a stale paused state that a save would write back.
+	expect((await send(payload([ev()]))).status).toBe(202);
+	for(const path of ["/","/app?app=com.runlumi.game&environment=production"]){
+		const res=await read(path);
+		expect(res.status).toBe(200);
+		const forms=(await res.text()).match(/<form\b[^>]*>/g)||[];
+		expect(forms.length).toBeGreaterThan(0);
+		for(const form of forms) expect(form).toContain('autocomplete="off"');
+	}
+});
