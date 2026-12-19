@@ -1,4 +1,5 @@
 // Private, aggregate-only factory reporting. All dates use UTC.
+import {languageSql,regionSql} from "./factory-geo.ts";
 export const DAY = 86400000;
 export const dayOf = (ms:number) => new Date(ms).toISOString().slice(0,10);
 export type Range = 7|30|90;
@@ -6,7 +7,7 @@ export const parseRange=(value:string|null):Range=>value==="7"?7:value==="90"?90
 export type PortfolioRow={app:string;env:string;label:string;paused:number;dau:number;wau:number;mau:number;recent:number;previous:number;last_day:string|null};
 export type Point={day:string;dau:number;events:number};
 type Cohort={day:string;installs:number;d1:number;d7:number;d30:number;d90:number};
-type Breakdown={value:string;events:number;installs:number};
+export type Breakdown={value:string;events:number;installs:number};
 export type Revenue={name:string;currency:string;unit:string;precision:string;amount:number;reports:number};
 export type Retention={day:number;eligible:number;returned:number;rate:number|null};
 export function fillDays(now:number,days:Range,rows:Point[]):Point[]{
@@ -44,8 +45,14 @@ export async function portfolio(db:D1Database,now:number,env:string,q:string,day
 	const em=new Map(events.map(r=>[r.day,r.events]));
 	const am=new Map(active.map(r=>[r.day,r.dau]));
 	const series=fillDays(now,days,[...new Set([...am.keys(),...em.keys()])].map(day=>({day,dau:am.get(day)||0,events:em.get(day)||0})));
+	// Installations across the filtered apps, counted once per app and environment. Region and language are derived from country and locale.
+	const dimensions:Record<string,Breakdown[]>={};
+	for(const [key,expr] of [["platform","e.platform"],["region",regionSql("e.country")],["country","e.country"],["language",languageSql("e.locale")],["device","e.device"]] as const){
+		dimensions[key]=(await db.prepare(`SELECT ${expr} value,count(*) events,count(DISTINCT e.app||'|'||e.env||'|'||e.uid) installs FROM factory_events e JOIN factory_apps a ON e.app=a.app AND e.env=a.env
+			LEFT JOIN factory_controls c ON c.app=a.app AND c.env=a.env WHERE e.day BETWEEN ? AND ? AND ${filter} GROUP BY value ORDER BY installs DESC,events DESC,value LIMIT 20`).bind(from,today,...args).all<Breakdown>()).results;
+	}
 	const totals=rows.reduce((a,r)=>({dau:a.dau+r.dau,wau:a.wau+r.wau,mau:a.mau+r.mau,recent:a.recent+r.recent,previous:a.previous+r.previous}),{dau:0,wau:0,mau:0,recent:0,previous:0});
-	return {today,from,days,environment:env,query:q,apps:rows,series,totals};
+	return {today,from,days,environment:env,query:q,apps:rows,series,totals,dimensions};
 }
 export async function appStats(db:D1Database,app:string,env:string,now:number,days:Range){
 	const today=dayOf(now),from=dayOf(now-(days-1)*DAY),month=dayOf(now-29*DAY),week=dayOf(now-6*DAY),cohortFrom=dayOf(now-119*DAY);
@@ -64,8 +71,9 @@ export async function appStats(db:D1Database,app:string,env:string,now:number,da
 		WHERE i.app=? AND i.env=? AND i.first_day BETWEEN ? AND ? GROUP BY i.first_day ORDER BY i.first_day DESC`).bind(app,env,cohortFrom,today).all<Cohort>()).results;
 	const retention=retentionSummary(cohorts,today);
 	const dimensions:Record<string,Breakdown[]>={};
-	for(const col of ["name","platform","version","os","device","country","locale"]){
-		dimensions[col]=(await db.prepare(`SELECT ${col} value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY ${col} ORDER BY events DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
+	const columns:[string,string][]=[["name","name"],["platform","platform"],["region",regionSql("country")],["country","country"],["language",languageSql("locale")],["locale","locale"],["version","version"],["os","os"],["device","device"]];
+	for(const [key,expr] of columns){
+		dimensions[key]=(await db.prepare(`SELECT ${expr} value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY value ORDER BY events DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
 	}
 	const features=(await db.prepare(`SELECT json_extract(props,'$.feature') value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND name='feature_used' AND json_type(props,'$.feature')='text' GROUP BY value ORDER BY installs DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
 	const stages=(await db.prepare(`SELECT name value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND name IN ('first_open','onboarding_started','onboarding_completed','tutorial_completed','game_started','game_completed','paywall_viewed','purchase_completed','subscription_started','rewarded_ad_completed') GROUP BY name ORDER BY installs DESC,value`).bind(app,env,from,today).all<Breakdown>()).results;

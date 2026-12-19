@@ -136,3 +136,30 @@ test("dashboard script makes each select show the filter in use and apply on cha
 	change();
 	expect(submits).toEqual(["filters"]);
 });
+
+test("regions, countries and languages group installations exactly, per app and across the portfolio",async()=>{
+	// Four installs. Two are in the US with different English locales: one language, one country, one region.
+	const from=async(country:string,locale:string,id=crypto.randomUUID())=>{
+		const body={...payload([ev(0,crypto.randomUUID(),id)]),locale};
+		const res=await call(app,f.env,"/v1/ingest",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(await encrypted(body)),country});
+		expect(res.status).toBe(202);
+	};
+	await from("VN","vi-VN");await from("US","en-US");await from("US","en-GB");await from("DE","de-DE");
+	await from("US","en-US",install);await from("US","en-US",install); // same install again: still one installation
+	const value=(rows:{value:string;installs:number}[],name:string)=>rows.find(r=>r.value===name)?.installs;
+	const portfolio=await (await read("/v1/apps")).json() as {dimensions:Record<string,{value:string;installs:number}[]>};
+	const stats=await (await read("/v1/stats?app=com.runlumi.game&environment=production")).json() as {dimensions:Record<string,{value:string;installs:number}[]>};
+	for(const dims of [portfolio.dimensions,stats.dimensions]){
+		expect(value(dims.region,"North America")).toBe(3);
+		expect(value(dims.region,"Asia")).toBe(1);
+		expect(value(dims.region,"Europe")).toBe(1);
+		expect(value(dims.country,"US")).toBe(3);
+		expect(value(dims.language,"en")).toBe(3);
+		expect(value(dims.language,"vi")).toBe(1);
+		expect(value(dims.language,"de")).toBe(1);
+	}
+	for(const path of ["/","/app?app=com.runlumi.game&environment=production"]){
+		const html=await (await read(path)).text();
+		for(const text of ["Regions","Countries","Languages","North America","United States","Vietnam","English","German"])expect(html).toContain(text);
+	}
+});
