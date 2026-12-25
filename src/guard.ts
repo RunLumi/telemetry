@@ -3,6 +3,8 @@ import { utcDay } from "./util.ts";
 // The Workers free quota (100k requests/day) and the Analytics Engine quota
 // (100k data points/day) are account-wide, so one noisy client must not eat them all.
 export const IP_LIMIT = 60;
+/** Dashboard login attempts per IP per minute. */
+export const LOGIN_LIMIT = 10;
 export const DAILY_CAP = 20_000;
 // Every new slug costs a D1 row, so project creation by first event is capped too.
 export const NEW_PROJECTS_PER_IP_PER_DAY = 3;
@@ -11,7 +13,10 @@ export const NEW_PROJECTS_PER_DAY = 100;
 const WINDOW_MS = 60_000;
 const MAX_IPS = 10_000;
 
-const ips = new Map<string, { start: number; count: number }>();
+type Windows = Map<string, { start: number; count: number }>;
+type Limit = { ok: true } | { ok: false; retryAfter: number };
+const ips: Windows = new Map();
+const logins: Windows = new Map();
 const used = new Map<string, number>();
 let usedDay = "";
 const creates = new Map<string, number>();
@@ -19,16 +24,25 @@ let createsDay = "";
 let createsFull = false;
 
 /** Fixed-window limiter, per isolate. */
-export function checkIp(ip: string, now = Date.now()): { ok: true } | { ok: false; retryAfter: number } {
-	if (ips.size > MAX_IPS) ips.clear();
-	let w = ips.get(ip);
+function checkWindow(windows: Windows, ip: string, max: number, now: number): Limit {
+	if (windows.size > MAX_IPS) windows.clear();
+	let w = windows.get(ip);
 	if (!w || now - w.start >= WINDOW_MS) {
 		w = { start: now, count: 0 };
-		ips.set(ip, w);
+		windows.set(ip, w);
 	}
 	w.count++;
-	if (w.count <= IP_LIMIT) return { ok: true };
+	if (w.count <= max) return { ok: true };
 	return { ok: false, retryAfter: Math.max(1, Math.ceil((w.start + WINDOW_MS - now) / 1000)) };
+}
+
+export function checkIp(ip: string, now = Date.now()): Limit {
+	return checkWindow(ips, ip, IP_LIMIT, now);
+}
+
+/** Dashboard login attempts. Kept apart from ingestion, so neither uses up the other's limit. */
+export function checkLogin(ip: string, now = Date.now()): Limit {
+	return checkWindow(logins, ip, LOGIN_LIMIT, now);
 }
 
 /** Reserves `points` of the project's UTC-day budget. All or nothing: a refused batch uses none. */
@@ -78,6 +92,7 @@ export function noteCreateRefused(ip: string, globalFull: boolean, now = Date.no
 /** Test hook. */
 export function resetGuard(): void {
 	ips.clear();
+	logins.clear();
 	used.clear();
 	usedDay = "";
 	creates.clear();
