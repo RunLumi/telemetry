@@ -6,7 +6,7 @@ This branch introduces a private, D1-only factory mode. Legacy upstream routes a
 
 ## Deployment
 
-1. Install and deploy using the existing cf CLI (Node >=22.18, Bun): bun install; bun test; bun run typecheck; bunx cf deploy.
+1. Install and deploy using the existing cf CLI (Node >=22.18, Bun): bun install; bun test; bun run typecheck; bun run deploy. After setup, a push to main deploys by itself. The script tags the version with the git commit, which the dashboard footer shows. If a deploy stops because the live Worker was changed in the dashboard, read the listed differences: put the ones to keep in cloudflare.config.ts, then run bun run deploy in a terminal and confirm. Adding a secret alone does not stop it.
 2. In your Cloudflare Worker's Settings > Variables and Secrets, configure secrets FACTORY_KEYS, FACTORY_HASH_KEY, FACTORY_ADMIN_TOKEN. Use a dedicated staging Worker/database first. Confirm these bindings survive subsequent deployments. Set TELEMETRY_MODE=legacy only for a deliberate legacy public deployment; never share its DB with a private instance.
 3. Generate independent random 32-byte base64url values. For example, run Node locally: node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))". Run separately for each key.
 4. FACTORY_KEYS is a JSON object mapping key ID to base64url AES-256 key, e.g. {"v1":"<random-32-byte-key>"}. FACTORY_HASH_KEY is a separate 32-byte base64url HMAC key, FACTORY_ADMIN_TOKEN is a separate random token at least 32 characters. Never commit actual keys. The client gets only the ingestion key and key ID. Back up hash key securely; changing it breaks identity continuity.

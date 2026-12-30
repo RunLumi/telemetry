@@ -5,7 +5,7 @@
 	"scripts": {
 		"dev": "cf dev",
 		"build": "cf build",
-		"deploy": "cf deploy",
+		"deploy": "cf deploy --tag \"$(git rev-parse HEAD)\"",
 		"test": "bun test",
 		"typecheck": "cf workers types && tsc"
 	},

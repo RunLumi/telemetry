@@ -54,5 +54,5 @@ jobs:
         if: steps.creds.outputs.ready == 'true'
       - run: bun install --frozen-lockfile
         if: steps.creds.outputs.ready == 'true'
-      - run: npx cf deploy --message "${{ github.sha }}"
+      - run: npx cf deploy --tag "$GITHUB_SHA" --message "$GITHUB_SHA"
         if: steps.creds.outputs.ready == 'true'
