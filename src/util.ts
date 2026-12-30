@@ -48,3 +48,8 @@ export function addDays(day: string, delta: number): string {
 export function baseUrl(req: Request): string {
 	return new URL(req.url).origin;
 }
+
+/** The git commit and upload time of the running version. A deploy without a commit tag has no sha. */
+export function buildInfo(version?: { tag: string; timestamp: string }): { sha?: string; time?: string } {
+	return { sha: version && /^[0-9a-f]{40}$/.test(version.tag) ? version.tag : undefined, time: version?.timestamp };
+}

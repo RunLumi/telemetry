@@ -5,6 +5,7 @@ import { sameSecret } from "./factory-auth.ts";
 import { capped, json, record } from "./factory-http.ts";
 import { improvePrompt, instructions, prompts, runTool, ToolError, toolList, tools, validApp } from "./factory-mcp-tools.ts";
 import { checkMcp } from "./guard.ts";
+import { buildInfo } from "./util.ts";
 
 export const MODERN_VERSION="2026-07-28";
 const LEGACY=["2025-11-25","2025-06-18","2025-03-26"];
@@ -65,7 +66,7 @@ function getPrompt(params:Record<string,unknown>){
 	return {description:prompts[0]!.description,messages:[{role:"user",content:{type:"text",text:improvePrompt(app)}}]};
 }
 async function handle({method,params}:Message,modern:boolean,env:Bindings,database:()=>Promise<D1Database>):Promise<Record<string,unknown>>{
-	const serverInfo={name:"runlumi-telemetry",title:"RunLumi Telemetry",version:env.BUILD_SHA?.slice(0,7)||"dev"};
+	const serverInfo={name:"runlumi-telemetry",title:"RunLumi Telemetry",version:buildInfo(env.VERSION).sha?.slice(0,7)||"dev"};
 	// The lists change only with a deploy. Private, because they need a token.
 	const cache=modern?{ttlMs:300000,cacheScope:"private"}:{};
 	switch(method){

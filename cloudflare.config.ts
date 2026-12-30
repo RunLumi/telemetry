@@ -1,14 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { bindings, defineConfig, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-// Stamped at deploy time so the dashboard footer says which build is live.
-function gitSha(): string {
-	if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
-	try { return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(); }
-	catch { return ""; }
-}
-
+// After a change in the Cloudflare dashboard, such as a new secret, CI refuses to
+// deploy if a value here differs from the live Worker. So keep per-build values out
+// of env, and name the database by the id that Cloudflare reports.
 export default defineConfig({
 	worker: {
 		name: "telemetry",
@@ -17,11 +12,10 @@ export default defineConfig({
 		assets: { notFoundHandling: "none" },
 		domains: ["telemetry.runlumi.app"],
 		env: {
-			DB: bindings.d1({ name: "telemetry" }),
+			DB: bindings.d1({ id: "7677714b-db37-4417-b028-109a2275f92d" }),
 			EVENTS: bindings.analyticsEngineDataset({ name: "telemetry_events" }),
 			ANALYTICS: bindings.analytics(),
-			BUILD_SHA: bindings.text(gitSha()),
-			BUILD_TIME: bindings.text(new Date().toISOString()),
+			VERSION: bindings.versionMetadata(),
 		},
 		triggers: [triggers.scheduled({ schedule: "10 0 * * *" })],
 	},

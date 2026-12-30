@@ -1,6 +1,7 @@
 // Factory mode is isolated from legacy public routes and AE rollups.
 import type { Bindings } from "./types.ts";
 import { checkIp } from "./guard.ts";
+import { buildInfo } from "./util.ts";
 import {appStats,portfolio,operations,parseRange,csvRows,growth} from "./factory-queries.ts";
 import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
 import {pwaAsset} from "./factory-pwa.ts";
@@ -112,7 +113,7 @@ function props(x: unknown): Record<string,string|number|boolean> {
 const metaKeys=["build","sdk_version","arch","screen","performance_tier","distribution"] as const;
 const distributions=new Set(["app_store","google_play","direct","microsoft_store","steam","testflight","other","unknown"]);
 type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string; version:string; os:string; device:string; locale:string};
-const build=(env: Bindings)=>({sha:env.BUILD_SHA,time:env.BUILD_TIME});
+const build=(env: Bindings)=>buildInfo(env.VERSION);
 async function ingest(req: Request, env: Bindings) {
 	if(env.FACTORY_INGEST_DISABLED==="1")return json({error:"ingestion temporarily disabled"},503,{"retry-after":"3600"});
 	if(!env.FACTORY_KEYS||!env.FACTORY_HASH_KEY||!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return json({error:"factory not configured"},503);

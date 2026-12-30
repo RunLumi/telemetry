@@ -104,8 +104,7 @@ test("dashboard forms opt out of browser form restore, so a select always shows 
 });
 
 test("dashboard footer shows the deployed git hash and build time, so a screenshot tells which build it is",async()=>{
-	f.env.BUILD_SHA="0123456789abcdef0123456789abcdef01234567";
-	f.env.BUILD_TIME="2026-12-19T16:40:00.000Z";
+	f.env.VERSION={id:"v1",tag:"0123456789abcdef0123456789abcdef01234567",timestamp:"2026-12-19T16:40:00.000Z"};
 	for(const path of ["/","/admin/operations"]){
 		const html=await (await read(path)).text();
 		expect(html).toContain('<footer class="build">');
@@ -113,9 +112,13 @@ test("dashboard footer shows the deployed git hash and build time, so a screensh
 		expect(html).toContain("2026-12-19 16:40 UTC");
 		expect(html).toContain('src="/pwa/client.js?v=0123456"');
 	}
-	f.env.BUILD_SHA=undefined;f.env.BUILD_TIME=undefined;
-	const html=await (await read("/")).text();
-	expect(html).toContain("Build unknown");
+	// A deploy without a commit tag must not link to a commit that does not exist.
+	for(const tag of ["","hotfix"]){
+		f.env.VERSION={id:"v2",tag,timestamp:"2026-12-19T16:40:00.000Z"};
+		expect(await (await read("/")).text()).toContain("Build unknown");
+	}
+	f.env.VERSION=undefined;
+	expect(await (await read("/")).text()).toContain("Build unknown");
 });
 
 test("dashboard script makes each select show the filter in use and apply on change",async()=>{

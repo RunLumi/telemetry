@@ -8,8 +8,8 @@ export interface Bindings {
 	/** Read-only token for AI clients on /mcp. Opens nothing else. */
 	FACTORY_MCP_TOKEN?: string;
 	FACTORY_INGEST_DISABLED?: string;
-	BUILD_SHA?: string;
-	BUILD_TIME?: string;
+	/** Set by Cloudflare for each deploy. The tag is the git commit. */
+	VERSION?: WorkerVersionMetadata;
 	DB: D1Database;
 	EVENTS: AnalyticsEngineDataset;
 	ANALYTICS: AnalyticsSQLBinding;
