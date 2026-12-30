@@ -51,3 +51,33 @@ test("opt-out while encrypting prevents a stale batch from sending even after re
 	expect(sends).toBe(0);
 	client.setEnabled(false);
 });
+
+test("trackError sends one app_error per code and session, so an error loop cannot use up the daily quota",()=>{
+	const map=new Map<string,string>();
+	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
+	const client=new Telemetry({enabled:true,endpoint:"https://telemetry.test",key:"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",app:"com.runlumi.errors",platform:"web",storage,fetch:(()=>new Promise<Response>(()=>{})) as unknown as typeof fetch});
+	const sent=()=>(JSON.parse(map.get("telemetry:v1:com.runlumi.errors:production:queue")||"[]") as {name:string;props:Record<string,unknown>}[]).filter(e=>e.name==="app_error"||e.name==="feature_used");
+	client.foreground();
+	for(let i=0;i<50;i++)client.trackError("save_failed");
+	client.trackError("load_failed");
+	client.trackError("Could not open /Users/me/diary.txt"); // free text is never sent
+	client.trackFeature("export");
+	client.trackFeature("my secret note");
+	expect(sent().map(e=>[e.name,e.props])).toEqual([["app_error",{error_code:"save_failed"}],["app_error",{error_code:"load_failed"}],["feature_used",{feature:"export"}]]);
+	client.background();client.foreground();
+	client.trackError("save_failed");
+	expect(sent().length).toBe(4);
+	client.setEnabled(false);
+});
+
+test("the client reports how many properties it dropped, never which ones",()=>{
+	const map=new Map<string,string>();
+	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
+	const client=new Telemetry({enabled:true,endpoint:"https://telemetry.test",key:"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",app:"com.runlumi.refused",platform:"web",storage,fetch:(()=>new Promise<Response>(()=>{})) as unknown as typeof fetch});
+	client.foreground();
+	client.track("level_failed",{level:3,levl:3,reason:"free text here"});
+	client.track("level_failed",{level:4,transaction_id:"T-1"}); // a rule of its own, not a mistake to count
+	const queue=JSON.parse(map.get("telemetry:v1:com.runlumi.refused:production:queue")||"[]") as {name:string;props:unknown}[];
+	expect(queue.filter(e=>e.name==="level_failed").map(e=>e.props)).toEqual([{level:3,refused_count:2},{level:4}]);
+	client.setEnabled(false);
+});

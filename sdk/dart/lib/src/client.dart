@@ -87,6 +87,7 @@ class Telemetry {
   bool _active = false;
   int _startedAt = 0;
   int _losses = 0;
+  Set<String> _reported = const <String>{};
   int _failures = 0;
   int _retryAt = 0;
   int _generation = 0;
@@ -187,6 +188,7 @@ class Telemetry {
     try {
       _active = true;
       _startedAt = _nowMs;
+      _reported = const <String>{};
       _session = _uuid();
       _activeDay = _today;
       track('session_start');
@@ -217,20 +219,52 @@ class Telemetry {
     unawaited(flush());
   }
 
+  /// A person used a feature. Pass a short fixed name from your code, never
+  /// text the person typed.
+  void trackFeature(String feature) {
+    if (!isValidEventName(feature)) return;
+    track('feature_used', <String, Object?>{'feature': feature});
+  }
+
+  /// Something failed. Pass a short fixed code, never a message or path. Each
+  /// code is sent once per session, so an error loop stays cheap.
+  void trackError(String errorCode) {
+    if (!_enabled ||
+        !isValidEventName(errorCode) ||
+        _reported.contains(errorCode)) {
+      return;
+    }
+    _reported = <String>{..._reported, errorCode};
+    track('app_error', <String, Object?>{'error_code': errorCode});
+  }
+
   /// Queues an event. [name] must be a bounded identifier. [properties] are
   /// filtered to the allowlist; never pass user content.
   void track(String name, [Map<String, Object?>? properties]) {
     if (!_enabled || _install.isEmpty || !isValidEventName(name)) return;
     try {
+      final safe = sanitizeProperties(name, properties);
+      // Report only how many were dropped, so a tracking mistake shows up in
+      // the dashboard.
+      final refused = (properties ?? const <String, Object?>{})
+          .entries
+          .where(
+            (e) =>
+                e.value != null &&
+                e.key != 'transaction_id' &&
+                !safe.containsKey(e.key),
+          )
+          .length;
       final event = TelemetryEvent(
         id: _uuid(),
         installId: _install,
         sessionId: _session,
         name: name,
         occurredAt: _nowMs,
-        props: Map<String, Object>.unmodifiable(
-          sanitizeProperties(name, properties),
-        ),
+        props: Map<String, Object>.unmodifiable(<String, Object>{
+          ...safe,
+          if (refused > 0) 'refused_count': refused,
+        }),
         metadata: Map<String, String>.unmodifiable(options.metadata),
       );
       _queue = <TelemetryEvent>[..._queue, event];

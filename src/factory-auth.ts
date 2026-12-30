@@ -13,7 +13,7 @@ const encoder=new TextEncoder();
 const cookieFlags="; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=";
 
 const configured=(env:Bindings)=>!!env.FACTORY_ADMIN_TOKEN&&env.FACTORY_ADMIN_TOKEN.length>=32;
-async function sameSecret(given:string,expected:string){
+export async function sameSecret(given:string,expected:string){
 	const [a,b]=(await Promise.all([given,expected].map(v=>crypto.subtle.digest("SHA-256",encoder.encode(v))))).map(v=>new Uint8Array(v));
 	let diff=0;for(let i=0;i<a!.length;i++)diff|=a![i]!^b![i]!;
 	return diff===0;

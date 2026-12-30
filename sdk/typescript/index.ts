@@ -15,6 +15,7 @@ export interface Options extends Metadata {
 	environment?:"production"|"development"|"staging";version?:string;os?:string;device?:string;locale?:string;
 	storage:Storage;crypto?:Crypto;fetch?:typeof fetch;enabled?:boolean;
 }
+const IDENTIFIER=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const DAY=86400000, LIMIT=500, MAX_QUEUE=256*1024;
 const b64=(a:Uint8Array)=>btoa(String.fromCharCode(...a)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const unb64=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(s.length/4)*4,"=")),c=>c.charCodeAt(0));
@@ -34,6 +35,7 @@ export class Telemetry {
 	private active=false;
 	private startedAt=0;
 	private losses=0;
+	private reported=new Set<string>();
 	private consentGeneration=0;
 	private controller:AbortController|undefined;
 	private timer:ReturnType<typeof setTimeout>|undefined;
@@ -66,7 +68,7 @@ export class Telemetry {
 	foreground(){
 		if(!this.enabled||this.active)return;
 		try{
-			this.active=true;this.startedAt=Date.now();
+			this.active=true;this.startedAt=Date.now();this.reported=new Set();
 			this.session=this.crypt.randomUUID();this.activeDay=new Date().toISOString().slice(0,10);
 			this.track("session_start");void this.flush();
 		}catch{}
@@ -82,6 +84,14 @@ export class Telemetry {
 		this.active=false;
 		this.track("session_end",{duration_seconds:Math.max(0,Math.round((Date.now()-this.startedAt)/1000))});this.session="";void this.flush();
 	}
+	/** A person used a feature. Pass a short fixed name from your code, never text the person typed. */
+	trackFeature(feature:string){if(IDENTIFIER.test(feature))this.track("feature_used",{feature});}
+	/** Something failed. Pass a short fixed code, never a message or path. Each code is sent once per session, so an error loop stays cheap. */
+	trackError(errorCode:string){
+		if(!this.enabled||!IDENTIFIER.test(errorCode)||this.reported.has(errorCode))return;
+		this.reported.add(errorCode);
+		this.track("app_error",{error_code:errorCode});
+	}
 	track(name:string,props?:Record<string,Property>){
 		if(!this.enabled||!this.install||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))return;
 		try{
@@ -92,6 +102,9 @@ export class Telemetry {
 				if(k==="transaction_id"){if((name==="purchase_completed"||name==="ad_impression")&&typeof v==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(v))safe[k]=v;continue;}
 				if(typeof v==="boolean"||(typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e12)||(typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v)))safe[k]=v;
 			}
+			// Report only how many were dropped, so a tracking mistake shows up in the dashboard.
+			const refused=Object.entries(props||{}).filter(([k,v])=>v!=null&&k!=="transaction_id"&&!Object.hasOwn(safe,k)).length;
+			if(refused)safe.refused_count=refused;
 			const o=this.options;
 			const metadata={version:o.version,os:o.os,device:o.device,locale:o.locale,build:o.build,sdk_version:o.sdk_version||"1.0.0-preview",arch:o.arch,screen:o.screen,performance_tier:o.performance_tier,distribution:o.distribution};
 			this.queue.push({id:this.crypt.randomUUID(),install_id:this.install,session_id:this.session,name,occurred_at:Date.now(),props:safe,metadata});this.persist();

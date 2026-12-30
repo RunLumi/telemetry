@@ -1,6 +1,6 @@
 # telemetry
 
-**RunLumi factory mode (preview):** private encrypted ingestion with automatic app discovery and exact installation counts. See [Factory setup and protocol](docs/FACTORY.md), [roadmap](ROADMAP.md), and [SDK source](sdk/typescript/index.ts). The original upstream public API below requires explicit `TELEMETRY_MODE=legacy`; do not use it for private factory analytics.
+**RunLumi factory mode (preview):** private encrypted ingestion with automatic app discovery and exact installation counts. See [Factory setup and protocol](docs/FACTORY.md), [MCP server for AI clients](docs/MCP.md), [roadmap](ROADMAP.md), and [SDK source](sdk/typescript/index.ts). The original upstream public API below requires explicit `TELEMETRY_MODE=legacy`; do not use it for private factory analytics.
 
 ## Factory keys and backups
 

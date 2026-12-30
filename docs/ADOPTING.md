@@ -12,7 +12,20 @@ How to wire usage statistics into a product the right way. Every app, game, site
 
 ## Events
 
-Send only the allowlist: `first_open`, `session_start`, `session_end` (with `duration_seconds`), `active_day`, `telemetry_queue_loss` (with `dropped_count`). A product may add a few coarse events such as `feature_used` with a short fixed `feature` name. Expose no general `track(anything)` to app code, and ask the owner before adding an event. A new event also needs its disclosure text, store labels and tests updated.
+Send only the allowlist: `first_open`, `session_start`, `session_end` (with `duration_seconds`), `active_day`, `telemetry_queue_loss` (with `dropped_count`). A product may add a few coarse events: `feature_used` with a short fixed `feature` name, through `trackFeature("export")`, and `app_error` with a short fixed `error_code`, through `trackError("export_write_failed")`. Never put a message, path or anything a person typed in either one. Each error code is sent once per session. `app_error` is diagnostic data, so a product that adds it must also declare that in its store labels and privacy text. Expose no general `track(anything)` to app code, and ask the owner before adding an event. A new event also needs its disclosure text, store labels and tests updated.
+
+### Events that make the data useful
+
+[The MCP server](MCP.md) can only find problems that an app reports. With the owner's approval, these answer the most:
+
+| Question | Events |
+|---|---|
+| Which features matter? | `feature_used` with `feature` |
+| Did a release break something? | `app_error` with `error_code` |
+| Where do new people stop? | `onboarding_started`, `onboarding_completed` |
+| Which level is too hard? | `level_started`, `level_completed`, `level_failed`, each with `level` |
+
+Use the same names in every product, or the products cannot be compared.
 
 ## Configuration
 

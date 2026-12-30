@@ -4,17 +4,15 @@ import { checkIp } from "./guard.ts";
 import {appStats,portfolio,operations,parseRange,csvRows,growth} from "./factory-queries.ts";
 import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
 import {pwaAsset} from "./factory-pwa.ts";
-import {capped,json} from "./factory-http.ts";
+import {appId,capped,code,environments,json,record} from "./factory-http.ts";
+import {mcpRoute} from "./factory-mcp.ts";
 import {authorized,authRoute,unauthorized} from "./factory-auth.ts";
 
 const DAY = 86400000;
 const MAX_BATCH = 25;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const appId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
-const code = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const kidPattern = /^[a-zA-Z0-9_-]{1,32}$/;
 const platforms = new Set(["ios","android","macos","windows","linux","web","other"]);
-const environments = new Set(["production","development","staging"]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 const schema = [
@@ -71,7 +69,6 @@ async function init(db: D1Database) {
 	await p;
 }
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0,10);
-const record = (x: unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const str = (x: unknown, re: RegExp) => typeof x === "string" && re.test(x) ? x : "";
 function bytes(s: string) {
 	if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw new Error("encoding");
@@ -98,11 +95,17 @@ const allowedProps = new Set(["feature","level","duration_seconds","duration_ms"
 function props(x: unknown): Record<string,string|number|boolean> {
 	if(!record(x)) return {};
 	const out: Record<string,string|number|boolean>={};
+	let refused=0;
 	for(const [k,v] of Object.entries(x)){
-		if(!allowedProps.has(k)||Object.keys(out).length>=8) continue;
+		if(v===null||k==="transaction_id") continue; // The caller stores transaction_id as a hash, never as is.
+		if(k==="refused_count") {if(typeof v==="number"&&Number.isInteger(v)&&v>0)refused+=Math.min(v,99);continue;} // Dropped by the SDK.
+		if(!allowedProps.has(k)||Object.keys(out).length>=8) {refused++;continue;}
 		if(typeof v==="boolean"||(typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e12)) out[k]=v;
 		else if(typeof v==="string"&&code.test(v)) out[k]=v;
+		else refused++;
 	}
+	// Keep only how many were refused, so a tracking mistake is visible. The key and value are never stored.
+	if(refused)out._refused=Math.min(refused,99);
 	return out;
 }
 const metaKeys=["build","sdk_version","arch","screen","performance_tier","distribution"] as const;
@@ -211,6 +214,7 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		}
 		return json({error:"method not allowed"},405);
 	}
+	if(url.pathname==="/mcp")return mcpRoute(req,env,async()=>{await init(env.DB);return env.DB;});
 	const auth=await authRoute(req,env);
 	if(auth)return auth;
 	if(!await authorized(req,env))return unauthorized(req);
