@@ -1,5 +1,6 @@
 // Aggregate, read-only answers to "what should we improve?". Used by the MCP server. All dates use UTC.
 import { appRows, DAY, dayOf, growth, type PortfolioRow, type Range } from "./factory-queries.ts";
+import { botInstalls } from "./factory-bots.ts";
 import { languageSql, regionSql } from "./factory-geo.ts";
 
 /** Fewer installations than this say too little to judge an app. */
@@ -12,6 +13,7 @@ export const THRESHOLDS={
 	retention_against_other_apps:.7,
 	queue_loss_rate:.05,
 	silent_days:3,
+	bot_share:.5,
 } as const;
 const WINDOW=30;
 const PROPS=["feature","level","step","result","reason","source","placement","achievement","error_code"] as const;
@@ -79,13 +81,13 @@ export async function funnel(db:D1Database,app:string,env:string,now:number,days
 }
 
 type Priority="high"|"medium"|"low";
-type Kind="went_silent"|"usage_drop"|"usage_growth"|"errors"|"funnel_drop"|"low_retention"|"event_loss"|"tracking_mistake"|"tracking_gap";
+type Kind="went_silent"|"usage_drop"|"usage_growth"|"errors"|"funnel_drop"|"low_retention"|"event_loss"|"tracking_mistake"|"tracking_gap"|"bot_traffic";
 export type Finding={app:string;environment:string;kind:Kind;priority:Priority;affected_installs:number;summary:string;evidence:Record<string,unknown>;next:string};
 type Presence=Map<string,{events:number;installs:number}>;
 type Quality={accepted:number;loss:number;refused:number};
 type Returns={day:1|7;eligible:number;returned:number};
 type Pair={start:string;done:string;started:number;completed:number};
-type Signals={row:PortfolioRow;events:Presence;quality?:Quality;returns:Returns[];pairs:Pair[]};
+type Signals={row:PortfolioRow;bots:number;events:Presence;quality?:Quality;returns:Returns[];pairs:Pair[]};
 
 const PAIRS=[["onboarding_started","onboarding_completed"],["game_started","game_completed"],["level_started","level_completed"]] as const;
 const KNOWN=["session_start","session_end","feature_used","app_error",...PAIRS.flat()];
@@ -129,6 +131,10 @@ function retentionFindings(s:Signals,all:Signals[]):Omit<Finding,"app"|"environm
 		return [{kind:"low_retention" as const,priority:own<typical*.4?"high" as const:"medium" as const,affected_installs:Math.round((typical-own)*r.eligible),summary:`Day ${r.day} return is ${percent(own)}, against ${percent(typical)} for your other apps.`,evidence:{return_day:r.day,eligible:r.eligible,returned:r.returned,rate:rate(r.returned,r.eligible),other_apps_rate:rate(returned,eligible)},next:"Look at the first session: app_funnel from first_open to the app's main feature."}];
 	});
 }
+function botFindings({row,bots}:Signals):Omit<Finding,"app"|"environment">[]{
+	if(bots<MIN_SAMPLE||bots/(bots+row.mau)<THRESHOLDS.bot_share)return [];
+	return [{kind:"bot_traffic",priority:"low",affected_installs:bots,summary:`${percent(bots/(bots+row.mau))} of installations are likely bots. They are not counted in any other number.`,evidence:{likely_bots:bots,active_installs:row.mau},next:"Nothing to fix in the app. app_overview lists the reasons under likely_bots. Block crawlers at the edge only if they cost you money."}];
+}
 function trackingFindings({row,events,quality}:Signals):Omit<Finding,"app"|"environment">[]{
 	const out:Omit<Finding,"app"|"environment">[]=[];
 	if(quality&&quality.loss/quality.accepted>=THRESHOLDS.queue_loss_rate)out.push({kind:"event_loss",priority:"medium",affected_installs:row.mau,summary:`Clients dropped ${quality.loss} events before sending.`,evidence:{dropped:quality.loss,accepted:quality.accepted},next:"Numbers for this app are too low. Check how often it tracks events and whether it flushes in the background."});
@@ -143,7 +149,7 @@ function trackingFindings({row,events,quality}:Signals):Omit<Finding,"app"|"envi
 	if(row.mau>0&&missing.length)out.push({kind:"tracking_gap",priority:missing.some(m=>m.event==="session_start")?"medium":"low",affected_installs:row.mau,summary:`Missing in the last ${WINDOW} days: ${missing.map(m=>m.event).join(", ")}.`,evidence:{missing},next:"Add these events with the SDK. docs/ADOPTING.md has the rules. The owner approves each new event."});
 	return out;
 }
-async function signals(db:D1Database,now:number,env:string,rows:PortfolioRow[]):Promise<Signals[]>{
+async function signals(db:D1Database,now:number,env:string,rows:PortfolioRow[],bots:Map<string,number>):Promise<Signals[]>{
 	const [from,to]=windowOf(now,WINDOW);
 	type Key={app:string;env:string};
 	const scope="env=? AND day BETWEEN ? AND ?";
@@ -167,17 +173,18 @@ async function signals(db:D1Database,now:number,env:string,rows:PortfolioRow[]):
 	}
 	const pairsBy=group(pairs),returnsBy=group(returns);
 	// Retention compares with every app, so an app filter applies later.
-	return rows.map(row=>({row,events:new Map((events.get(keyOf(row))??[]).map(e=>[e.name,e])),quality:quality.get(keyOf(row))?.[0],pairs:pairsBy.get(keyOf(row))??[],returns:returnsBy.get(keyOf(row))??[]}));
+	return rows.map(row=>({row,bots:bots.get(row.app)??0,events:new Map((events.get(keyOf(row))??[]).map(e=>[e.name,e])),quality:quality.get(keyOf(row))?.[0],pairs:pairsBy.get(keyOf(row))??[],returns:returnsBy.get(keyOf(row))??[]}));
 }
 export async function opportunities(db:D1Database,now:number,env:string,app:string|undefined,limit:number){
 	const [from,today]=windowOf(now,WINDOW);
 	const rows=await appRows(db,now,env,"");
-	const all=await signals(db,now,env,rows.filter(r=>r.mau>0));
+	const bots=await botInstalls(db,env,from,today);
+	const all=await signals(db,now,env,rows.filter(r=>r.mau>0||bots.has(r.app)),bots);
 	// Silent for the whole window. Listed, so a broken app never looks healthy.
 	const quiet=rows.filter(r=>!r.mau&&(!app||r.app===app));
 	const lastDays=new Map(quiet.length?(await db.prepare("SELECT app,max(last_day) day FROM factory_installs WHERE env=? GROUP BY app").bind(env).all<{app:string;day:string}>()).results.map(r=>[r.app,r.day]):[]);
 	const chosen=all.filter(s=>!app||s.row.app===app);
-	const findings:Finding[]=chosen.flatMap(s=>[...usageFindings(s,today),...healthFindings(s),...retentionFindings(s,all),...trackingFindings(s)].map(f=>({app:s.row.app,environment:s.row.env,...f})));
+	const findings:Finding[]=chosen.flatMap(s=>[...usageFindings(s,today),...healthFindings(s),...retentionFindings(s,all),...trackingFindings(s),...botFindings(s)].map(f=>({app:s.row.app,environment:s.row.env,...f})));
 	const ranked=findings.sort((a,b)=>ORDER.indexOf(a.priority)-ORDER.indexOf(b.priority)||b.affected_installs-a.affected_installs||a.app.localeCompare(b.app));
-	return {environment:env,from,to:today,apps_checked:chosen.length,total_findings:ranked.length,findings:ranked.slice(0,limit),too_small:chosen.filter(s=>s.row.mau<MIN_SAMPLE).map(s=>({app:s.row.app,mau:s.row.mau})).slice(0,200),inactive:quiet.slice(0,200).map(r=>({app:r.app,last_active_day:lastDays.get(r.app)??null})),thresholds:THRESHOLDS,note:"Findings are fixed rules over accepted events, not proof of a cause. Apps in too_small have too few active installations to judge, so only tracking problems are reported for them. Apps in inactive sent nothing in this window: check whether their tracking broke or the app was retired."};
+	return {environment:env,from,to:today,apps_checked:chosen.length,total_findings:ranked.length,findings:ranked.slice(0,limit),too_small:chosen.filter(s=>s.row.mau>0&&s.row.mau<MIN_SAMPLE).map(s=>({app:s.row.app,mau:s.row.mau})).slice(0,200),inactive:quiet.slice(0,200).map(r=>({app:r.app,last_active_day:lastDays.get(r.app)??null})),thresholds:THRESHOLDS,note:"Findings are fixed rules over accepted events, not proof of a cause. Apps in too_small have too few active installations to judge, so only tracking problems are reported for them. Apps in inactive sent nothing in this window: check whether their tracking broke or the app was retired."};
 }
