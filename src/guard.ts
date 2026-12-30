@@ -5,6 +5,8 @@ import { utcDay } from "./util.ts";
 export const IP_LIMIT = 60;
 /** Dashboard login attempts per IP per minute. */
 export const LOGIN_LIMIT = 10;
+/** MCP requests per IP per minute. One tool call can run about 30 D1 queries. */
+export const MCP_LIMIT = 60;
 export const DAILY_CAP = 20_000;
 // Every new slug costs a D1 row, so project creation by first event is capped too.
 export const NEW_PROJECTS_PER_IP_PER_DAY = 3;
@@ -17,6 +19,7 @@ type Windows = Map<string, { start: number; count: number }>;
 type Limit = { ok: true } | { ok: false; retryAfter: number };
 const ips: Windows = new Map();
 const logins: Windows = new Map();
+const mcp: Windows = new Map();
 const used = new Map<string, number>();
 let usedDay = "";
 const creates = new Map<string, number>();
@@ -43,6 +46,10 @@ export function checkIp(ip: string, now = Date.now()): Limit {
 /** Dashboard login attempts. Kept apart from ingestion, so neither uses up the other's limit. */
 export function checkLogin(ip: string, now = Date.now()): Limit {
 	return checkWindow(logins, ip, LOGIN_LIMIT, now);
+}
+
+export function checkMcp(ip: string, now = Date.now()): Limit {
+	return checkWindow(mcp, ip, MCP_LIMIT, now);
 }
 
 /** Reserves `points` of the project's UTC-day budget. All or nothing: a refused batch uses none. */
@@ -93,6 +100,7 @@ export function noteCreateRefused(ip: string, globalFull: boolean, now = Date.no
 export function resetGuard(): void {
 	ips.clear();
 	logins.clear();
+	mcp.clear();
 	used.clear();
 	usedDay = "";
 	creates.clear();

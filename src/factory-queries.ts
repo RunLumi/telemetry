@@ -23,12 +23,13 @@ export function retentionSummary(rows:Cohort[],today:string):Retention[]{
 		return {day:offset,eligible:n,returned,rate:n?returned/n:null};
 	});
 }
-export async function portfolio(db:D1Database,now:number,env:string,q:string,days:Range){
+const APP_FILTER="(?='all' OR a.env=?) AND (?='' OR instr(lower(a.app||' '||coalesce(c.label,'')),?)>0)";
+const filterArgs=(env:string,q:string)=>[env,env,q.toLowerCase(),q.toLowerCase()];
+/** Activity of every app and environment that matches the filter. */
+export async function appRows(db:D1Database,now:number,env:string,q:string):Promise<PortfolioRow[]>{
 	const today=dayOf(now),week=dayOf(now-6*DAY),month=dayOf(now-29*DAY);
-	const previous=dayOf(now-14*DAY),recent=dayOf(now-7*DAY),yesterday=dayOf(now-DAY),from=dayOf(now-(days-1)*DAY);
-	const filter="(?='all' OR a.env=?) AND (?='' OR instr(lower(a.app||' '||coalesce(c.label,'')),?)>0)";
-	const args=[env,env,q.toLowerCase(),q.toLowerCase()];
-	const rows=(await db.prepare(`SELECT a.app,a.env,coalesce(c.label,'') label,coalesce(c.paused,0) paused,
+	const previous=dayOf(now-14*DAY),recent=dayOf(now-7*DAY),yesterday=dayOf(now-DAY);
+	return (await db.prepare(`SELECT a.app,a.env,coalesce(c.label,'') label,coalesce(c.paused,0) paused,
 		count(DISTINCT CASE WHEN d.day=? THEN d.uid END) dau,
 		count(DISTINCT CASE WHEN d.day>=? THEN d.uid END) wau,
 		count(DISTINCT d.uid) mau,
@@ -37,7 +38,13 @@ export async function portfolio(db:D1Database,now:number,env:string,q:string,day
 		max(d.day) last_day
 		FROM factory_apps a LEFT JOIN factory_controls c ON c.app=a.app AND c.env=a.env
 		LEFT JOIN factory_active d ON d.app=a.app AND d.env=a.env AND d.day BETWEEN ? AND ?
-		WHERE ${filter} GROUP BY a.app,a.env ORDER BY mau DESC,a.app,a.env LIMIT 1000`).bind(today,week,recent,yesterday,previous,recent,month,today,...args).all<PortfolioRow>()).results;
+		WHERE ${APP_FILTER} GROUP BY a.app,a.env ORDER BY mau DESC,a.app,a.env LIMIT 1000`).bind(today,week,recent,yesterday,previous,recent,month,today,...filterArgs(env,q)).all<PortfolioRow>()).results;
+}
+export async function portfolio(db:D1Database,now:number,env:string,q:string,days:Range){
+	const today=dayOf(now),from=dayOf(now-(days-1)*DAY);
+	const filter=APP_FILTER;
+	const args=filterArgs(env,q);
+	const rows=await appRows(db,now,env,q);
 	const active=(await db.prepare(`SELECT d.day,count(*) dau FROM factory_active d JOIN factory_apps a ON d.app=a.app AND d.env=a.env
 		LEFT JOIN factory_controls c ON c.app=a.app AND c.env=a.env WHERE d.day BETWEEN ? AND ? AND ${filter} GROUP BY d.day`).bind(from,today,...args).all<{day:string;dau:number}>()).results;
 	const events=(await db.prepare(`SELECT d.day,count(*) events FROM factory_events d JOIN factory_apps a ON d.app=a.app AND d.env=a.env
@@ -92,7 +99,8 @@ export async function appStats(db:D1Database,app:string,env:string,now:number,da
 		coalesce(sum(CASE WHEN received_day>day THEN 1 ELSE 0 END),0) delayed_day,
 		coalesce(sum(CASE WHEN json_extract(props,'$._clock_adjusted')=1 THEN 1 ELSE 0 END),0) clock_adjusted,
 		coalesce(sum(CASE WHEN name='telemetry_queue_loss' AND json_type(props,'$.dropped_count')='integer' THEN max(0,json_extract(props,'$.dropped_count')) ELSE 0 END),0) reported_queue_loss,
-		max(received_day) latest_receive_day FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?`).bind(app,env,from,today).first<{accepted:number;delayed_day:number;clock_adjusted:number;reported_queue_loss:number;latest_receive_day:string|null}>();
+		coalesce(sum(json_extract(props,'$._refused')),0) refused_properties,
+		max(received_day) latest_receive_day FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?`).bind(app,env,from,today).first<{accepted:number;delayed_day:number;clock_adjusted:number;reported_queue_loss:number;refused_properties:number;latest_receive_day:string|null}>();
 	for(const field of ["build","sdk_version","arch","screen","performance_tier","distribution"]){
 		dimensions[field]=(await db.prepare(`SELECT json_extract(props,'$._${field}') value,count(*) events,count(DISTINCT uid) installs FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ? AND json_type(props,'$._${field}')='text' GROUP BY value ORDER BY events DESC,value LIMIT 20`).bind(app,env,from,today).all<Breakdown>()).results;
 	}

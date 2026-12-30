@@ -5,6 +5,8 @@ export interface Bindings {
 	FACTORY_KEYS?: string;
 	FACTORY_HASH_KEY?: string;
 	FACTORY_ADMIN_TOKEN?: string;
+	/** Read-only token for AI clients on /mcp. Opens nothing else. */
+	FACTORY_MCP_TOKEN?: string;
 	FACTORY_INGEST_DISABLED?: string;
 	BUILD_SHA?: string;
 	BUILD_TIME?: string;

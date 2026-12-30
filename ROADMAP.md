@@ -72,3 +72,5 @@ Read AGENTS.md and this roadmap before changes. Implement smallest vertical slic
 - Added test-only interoperable AES-GCM fixture generated independently with Node/OpenSSL, native wire helpers (not complete SDKs), native integration contract, and a staging smoke script. Require explicit consent in the TypeScript SDK and Bearer authentication for operator mutations. Native compilation, full lifecycle SDKs and staging smoke remain unverified.
 
 - Hardened opt-out against in-flight encryption/re-enable races; added a regression test. Increased bounded daily pruning capacity to cover the configured accepted-event ceiling in principle (actual D1 runtime/write limits still require staging validation); added installation deletion index.
+
+- Added insight queries (release health, error codes, funnels, session length, ranked opportunities across apps) and a read-only MCP server with its own token; see docs/MCP.md. Added `trackFeature` and `trackError` to the TypeScript and Dart clients and a count of refused properties at ingestion. Existing apps do not send `app_error` until they adopt it. Not yet verified: the live deployment and real D1 row-read cost.

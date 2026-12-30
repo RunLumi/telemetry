@@ -250,7 +250,8 @@ void main() {
       final events = h.transport.sent.single.events;
       expect(
           events.map((e) => e['name']), <String>['first_open', 'feature_used']);
-      expect(events.last['props'], <String, Object>{'feature': 'export'});
+      expect(events.last['props'],
+          <String, Object>{'feature': 'export', 'refused_count': 2});
       expect(jsonEncode(h.transport.sent.single.payload),
           isNot(contains('Grandma')));
     });
@@ -713,6 +714,64 @@ void main() {
       final h = Harness();
       h.client.dispose();
       expect(h.activeTimers, isEmpty);
+    });
+  });
+
+  test('the client reports how many properties it dropped, never which', () {
+    final h = Harness(enabled: true);
+    h.client.foreground();
+    h.client.track('level_failed', <String, Object?>{
+      'level': 3,
+      'levl': 3,
+      'reason': 'free text here',
+      'step': null,
+    });
+    final saved = h.storage.snapshot.entries
+        .firstWhere((e) => e.key.endsWith('queue'))
+        .value;
+    final event = (jsonDecode(saved) as List<Object?>)
+        .cast<Map<String, Object?>>()
+        .lastWhere((e) => e['name'] == 'level_failed');
+    expect(event['props'], <String, Object?>{'level': 3, 'refused_count': 2});
+  });
+
+  group('typed helpers', () {
+    List<List<Object?>> sent(Harness h) {
+      final saved = h.storage.snapshot.entries
+          .firstWhere((e) => e.key.endsWith('queue'))
+          .value;
+      return (jsonDecode(saved) as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .where((e) => e['name'] == 'app_error' || e['name'] == 'feature_used')
+          .map((e) => <Object?>[e['name'], e['props']])
+          .toList();
+    }
+
+    test('an error code is sent once per session and never as free text', () {
+      final h = Harness(enabled: true);
+      h.client.foreground();
+      for (var i = 0; i < 50; i++) {
+        h.client.trackError('save_failed');
+      }
+      h.client
+        ..trackError('Could not open /Users/me/diary.txt')
+        ..trackFeature('export')
+        ..trackFeature('my secret note');
+      expect(sent(h), <List<Object?>>[
+        <Object?>[
+          'app_error',
+          <String, Object?>{'error_code': 'save_failed'}
+        ],
+        <Object?>[
+          'feature_used',
+          <String, Object?>{'feature': 'export'}
+        ],
+      ]);
+      h.client
+        ..background()
+        ..foreground()
+        ..trackError('save_failed');
+      expect(sent(h).length, 3);
     });
   });
 }
