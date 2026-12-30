@@ -4,10 +4,11 @@ import { checkIp } from "./guard.ts";
 import {appStats,portfolio,operations,parseRange,csvRows,growth} from "./factory-queries.ts";
 import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
 import {pwaAsset} from "./factory-pwa.ts";
+import {capped,json} from "./factory-http.ts";
+import {authorized,authRoute,unauthorized} from "./factory-auth.ts";
 
 const DAY = 86400000;
 const MAX_BATCH = 25;
-const MAX_BODY = 32768;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const appId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const code = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
@@ -72,7 +73,6 @@ async function init(db: D1Database) {
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0,10);
 const record = (x: unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const str = (x: unknown, re: RegExp) => typeof x === "string" && re.test(x) ? x : "";
-const json = (value: unknown, status = 200, extra: Record<string,string> = {}) => new Response(JSON.stringify(value), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff",...extra}});
 function bytes(s: string) {
 	if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) throw new Error("encoding");
 	return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(s.length/4)*4,"=")), c=>c.charCodeAt(0));
@@ -83,20 +83,6 @@ function keyBytes(s: string) {
 	return b;
 }
 export function aad(kid: string) { return encoder.encode("telemetry:v1:"+kid+":POST:/v1/ingest"); }
-async function capped(req: Request) {
-	if(Number(req.headers.get("content-length") || 0)>MAX_BODY) return null;
-	const reader=req.body?.getReader();
-	if(!reader) return null;
-	const out=new Uint8Array(MAX_BODY);
-	let size=0;
-	for(;;){
-		const {done,value}=await reader.read();
-		if(done) break;
-		if(size+value.length>MAX_BODY){await reader.cancel();return null;}
-		out.set(value,size);size+=value.length;
-	}
-	return out.subarray(0,size);
-}
 async function decrypt(env: Bindings, outer: unknown): Promise<unknown> {
 	if(!record(outer)||outer.v!==1||!str(outer.kid,kidPattern)||typeof outer.nonce!=="string"||typeof outer.ciphertext!=="string") throw new Error("envelope");
 	const kid=outer.kid as string;
@@ -183,19 +169,6 @@ async function ingest(req: Request, env: Bindings) {
 		return json({error:"storage unavailable"},503);
 	}
 }
-async function authorized(req: Request, env: Bindings) {
-	if(!env.FACTORY_ADMIN_TOKEN||env.FACTORY_ADMIN_TOKEN.length<32) return false;
-	const header=req.headers.get("authorization")||"";
-	let token="";
-	if(header.startsWith("Bearer ")) token=header.slice(7);
-	if(header.startsWith("Basic ")){
-		try{const v=atob(header.slice(6));if(v.startsWith("telemetry:"))token=v.slice(10);}catch{}
-	}
-	const a=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(token)));
-	const b=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(env.FACTORY_ADMIN_TOKEN)));
-	let diff=0;for(let i=0;i<a.length;i++)diff|=a[i]^b[i];
-	return diff===0;
-}
 // Action-bound CSRF token; operator authentication is still required.
 async function csrf(env:Bindings,app:string,environment:string,slot:number){
 	const key=await crypto.subtle.importKey("raw",encoder.encode(env.FACTORY_ADMIN_TOKEN||""),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
@@ -238,9 +211,11 @@ export async function factoryFetch(req:Request,env:Bindings):Promise<Response>{
 		}
 		return json({error:"method not allowed"},405);
 	}
-	if(!await authorized(req,env))return json({error:"unauthorized"},401,{"www-authenticate":'Basic realm="Telemetry", charset="UTF-8"'});
+	const auth=await authRoute(req,env);
+	if(auth)return auth;
+	if(!await authorized(req,env))return unauthorized(req);
 	if(req.method==="POST"&&url.pathname==="/v1/delete-install"){
-		// Never accept ambient browser Basic credentials for mutations.
+		// Never accept ambient browser credentials (Basic or the session cookie) here.
 		if(!(req.headers.get("authorization")||"").startsWith("Bearer "))return json({error:"bearer token required"},403);
 		if(!(req.headers.get("content-type")||"").toLowerCase().includes("application/json"))return json({error:"JSON required"},415);
 		if(!env.FACTORY_HASH_KEY)return json({error:"factory not configured"},503);
