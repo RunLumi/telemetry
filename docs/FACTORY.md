@@ -44,6 +44,16 @@ POST /v1/delete-install (admin Bearer token and JSON content type only) with app
 
 GET /v1/stats also returns `quality.refused_properties`: how many event properties the SDK or the server refused because the key is not on the allowlist or the value is not a short identifier. Only the count is stored. The SDKs send it as `refused_count`. AI clients read the same aggregates through the [MCP server](MCP.md), with the separate read-only secret FACTORY_MCP_TOKEN.
 
+### Likely bots
+
+Production requests with platform `web` are checked for bots when they arrive. A request counts as a likely bot when its user agent names a crawler or a headless browser, when Cloudflare lists it as a verified bot (`declared`), or when it comes from a cloud hosting network (`network`). The rules are in `src/factory-bots.ts`. The user agent and the network are read for this check only. Just the reason is stored.
+
+Likely bots are stored under a separate environment, `production:bot`, so no other number includes them. They do not use the app's daily event cap, but they do count toward the global one. A site with likely bots also takes a second place in the app limits (1000 in total, 100 new per day). GET /v1/stats returns them as `likely_bots`, and the app page shows the count. Deleting an installation and pausing an app cover these rows too.
+
+This is a guess in both directions. A person who browses through a company proxy or VPN in a listed cloud is counted as a bot. A scraper on a home network with a normal browser name is counted as a person. Native apps and other environments are never checked.
+
+`scripts/separate-past-bots.sql` is a one-off cleanup for one website's visits from before this check existed. `scripts/undo-separate-past-bots.sql` reverses it.
+
 ## Known limitations
 
 D1-only raw storage, conservative hard caps (100k accepted events/day global, 20k/app/environment/day, 100 newly discovered app/env per day, 1000 total) are not a guarantee against billable write amplification. Native platform SDKs, real device testing, edge rate rules, scaled rollups, validated costs, transaction-level revenue dedupe and actual pilots are outstanding. Browser page-close flush is best effort; app remains functional offline. No proof of anonymization or store-policy compliance; configure consent and disclosures before launch.

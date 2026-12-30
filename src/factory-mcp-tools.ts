@@ -1,6 +1,7 @@
 // The tools and prompt the MCP server offers. Every tool reads aggregates only.
 import { breakdown, dimensionNames, errors, funnel, opportunities, sessionLength, versions } from "./factory-insights.ts";
-import { appRows, appStats, growth, type Range } from "./factory-queries.ts";
+import { botInstalls } from "./factory-bots.ts";
+import { appRows, appStats, DAY, dayOf, growth, type Range } from "./factory-queries.ts";
 import { appId, code, environments, record } from "./factory-http.ts";
 
 type Args=Record<string,unknown>;
@@ -49,7 +50,7 @@ function steps(args:Args):string[]{
 	return value;
 }
 export const tools:Tool[]=[
-	{name:"find_opportunities",title:"Find what to improve",description:"Start here. Checks every app over the last 30 days and ranks problems: apps that went silent, usage drops, errors, funnel drops, weak retention against your other apps, lost events and missing tracking. Each finding has evidence and a next step.",
+	{name:"find_opportunities",title:"Find what to improve",description:"Start here. Checks every app over the last 30 days and ranks problems: apps that went silent, usage drops, errors, funnel drops, weak retention against your other apps, lost events, missing tracking and bot traffic. Each finding has evidence and a next step.",
 		inputSchema:{type:"object",properties:{environment:ENVIRONMENT,app:{...APP,description:"Only this app. Leave out for all apps."},limit:{type:"integer",minimum:1,maximum:100,default:30}},additionalProperties:false},
 		run:async(db,args,now)=>{
 			const app=args.app===undefined?undefined:(await known(db,args))[0];
@@ -62,9 +63,10 @@ export const tools:Tool[]=[
 			if(typeof query!=="string"||query.length>100)throw new ToolError("query must be text of up to 100 characters");
 			const env=environment(args),max=limit(args,100,500);
 			const rows=await appRows(db,now,env,query.trim());
-			return {environment:env,total:rows.length,apps:rows.slice(0,max).map(r=>({app:r.app,label:r.label||null,paused:!!r.paused,dau:r.dau,wau:r.wau,mau:r.mau,last_7_closed_days:r.recent,previous_7_days:r.previous,growth:growth(r.recent,r.previous),last_active_day:r.last_day})),note:"Installations, not people. dau is today so far. last_active_day looks back 30 days."};
+			const bots=await botInstalls(db,env,dayOf(now-29*DAY),dayOf(now));
+			return {environment:env,total:rows.length,apps:rows.slice(0,max).map(r=>({app:r.app,label:r.label||null,paused:!!r.paused,dau:r.dau,wau:r.wau,mau:r.mau,last_7_closed_days:r.recent,previous_7_days:r.previous,growth:growth(r.recent,r.previous),last_active_day:r.last_day,likely_bots:bots.get(r.app)??0})),note:"Installations, not people. dau is today so far. last_active_day looks back 30 days. likely_bots covers 30 days and is not part of the other numbers."};
 		}},
-	{name:"app_overview",title:"App overview",description:"One app: active and new installations, daily series, retention, session length, top events, features, lifecycle stages, revenue reports and data quality.",inputSchema:forApp(),
+	{name:"app_overview",title:"App overview",description:"One app: active and new installations, daily series, retention, session length, top events, features, lifecycle stages, revenue reports, data quality and likely bots.",inputSchema:forApp(),
 		run:async(db,args,now)=>{
 			const [app,env,range]=await known(db,args);
 			const {cohorts:_cohorts,dimensions,sessions,...stats}=await appStats(db,app,env,now,range);

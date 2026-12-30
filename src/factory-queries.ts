@@ -1,5 +1,6 @@
 // Private, aggregate-only factory reporting. All dates use UTC.
 import {languageSql,regionSql} from "./factory-geo.ts";
+import {BOT_SUFFIX,likelyBots} from "./factory-bots.ts";
 export const DAY = 86400000;
 export const dayOf = (ms:number) => new Date(ms).toISOString().slice(0,10);
 export type Range = 7|30|90;
@@ -23,7 +24,7 @@ export function retentionSummary(rows:Cohort[],today:string):Retention[]{
 		return {day:offset,eligible:n,returned,rate:n?returned/n:null};
 	});
 }
-const APP_FILTER="(?='all' OR a.env=?) AND (?='' OR instr(lower(a.app||' '||coalesce(c.label,'')),?)>0)";
+const APP_FILTER="a.env NOT LIKE '%"+BOT_SUFFIX+"' AND (?='all' OR a.env=?) AND (?='' OR instr(lower(a.app||' '||coalesce(c.label,'')),?)>0)";
 const filterArgs=(env:string,q:string)=>[env,env,q.toLowerCase(),q.toLowerCase()];
 /** Activity of every app and environment that matches the filter. */
 export async function appRows(db:D1Database,now:number,env:string,q:string):Promise<PortfolioRow[]>{
@@ -107,16 +108,17 @@ export async function appStats(db:D1Database,app:string,env:string,now:number,da
 	const sessions=await db.prepare("SELECT count(DISTINCT CASE WHEN session<>'' THEN session END) n FROM factory_events WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first<{n:number}>();
 	const control=await db.prepare("SELECT label,paused FROM factory_controls WHERE app=? AND env=?").bind(app,env).first<{label:string;paused:number}>();
 	const rangeActive=await db.prepare("SELECT count(DISTINCT uid) n FROM factory_active WHERE app=? AND env=? AND day BETWEEN ? AND ?").bind(app,env,from,today).first<{n:number}>();
-	return {app,environment:env,label:control?.label||"",paused:!!control?.paused,today,from,days,totals:totals||{dau:0,wau:0,mau:0},series,new_installs:newInstalls||{n:0},retention,cohorts,dimensions,features,stages,sessions:sessions||{n:0},range_active:rangeActive?.n||0,revenue_estimates:revenue,quality,revenue_note:"Unverified client reports; micro-units and legacy minor units are separate. Transaction-ID dedupe within retained events only; reconcile with store and ad-network reports.",definition:"Exact accepted installation counts; UTC. Today incomplete. First observed within retained history; late arrivals can revise counts. Retention uses mature cohorts in the last 120 days."};
+	const bots=await likelyBots(db,app,env,from,today);
+	return {app,environment:env,label:control?.label||"",paused:!!control?.paused,today,from,days,totals:totals||{dau:0,wau:0,mau:0},series,new_installs:newInstalls||{n:0},retention,cohorts,dimensions,features,stages,sessions:sessions||{n:0},range_active:rangeActive?.n||0,revenue_estimates:revenue,quality,likely_bots:bots,revenue_note:"Unverified client reports; micro-units and legacy minor units are separate. Transaction-ID dedupe within retained events only; reconcile with store and ad-network reports.",definition:"Exact accepted installation counts; UTC. Today incomplete. First observed within retained history; late arrivals can revise counts. Retention uses mature cohorts in the last 120 days."};
 }
 export type Portfolio=Awaited<ReturnType<typeof portfolio>>;
 export type AppStats=Awaited<ReturnType<typeof appStats>>;
 export async function operations(db:D1Database,now:number){
 	const today=dayOf(now);
 	const budget=(await db.prepare("SELECT scope,n FROM factory_budget WHERE day=? ORDER BY n DESC LIMIT 25").bind(today).all<{scope:string;n:number}>()).results;
-	const apps=await db.prepare("SELECT count(*) n,coalesce(sum(created_day=?),0) new_today FROM factory_apps").bind(today).first<{n:number;new_today:number}>();
+	const apps=await db.prepare("SELECT count(*) n,coalesce(sum(created_day=?),0) new_today FROM factory_apps WHERE env NOT LIKE '%"+BOT_SUFFIX+"'").bind(today).first<{n:number;new_today:number}>();
 	const paused=await db.prepare("SELECT count(*) n FROM factory_controls WHERE paused=1").first<{n:number}>();
-	const recent=await db.prepare("SELECT max(received_day) latest FROM factory_events").first<{latest:string|null}>();
+	const recent=await db.prepare("SELECT received_day latest FROM factory_events WHERE env NOT LIKE '%"+BOT_SUFFIX+"' ORDER BY received_day DESC LIMIT 1").first<{latest:string|null}>();
 	return {today,budget,apps:apps||{n:0,new_today:0},paused:paused?.n||0,latest:recent?.latest||null};
 }
 export type Operations=Awaited<ReturnType<typeof operations>>;

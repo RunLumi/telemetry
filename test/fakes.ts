@@ -123,12 +123,12 @@ export async function call(
 	app: { fetch: (req: Request, env: Bindings, ctx: ExecutionContext) => Response | Promise<Response> },
 	env: Bindings,
 	path: string,
-	init?: RequestInit & { ip?: string; country?: string },
+	init?: RequestInit & { ip?: string; country?: string; cf?: Record<string, unknown> },
 ): Promise<Response> {
 	const headers = new Headers(init?.headers);
 	headers.set("cf-connecting-ip", init?.ip ?? "203.0.113.7");
 	const req = new Request(`https://telemetry.test${path}`, { ...init, headers });
-	Object.defineProperty(req, "cf", { value: { country: init?.country ?? "VN" } });
+	Object.defineProperty(req, "cf", { value: { country: init?.country ?? "VN", ...init?.cf } });
 	const pending: Promise<unknown>[] = [];
 	const ctx = {
 		waitUntil: (p: Promise<unknown>) => pending.push(p),
