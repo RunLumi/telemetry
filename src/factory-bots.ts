@@ -30,7 +30,7 @@ export function botReason(headers:Headers,cf:Record<string,unknown>|undefined):B
 }
 // Android builds seen on automated test devices, as the app reports them: API level, then build number.
 // On 2026-12-31 these two builds were 339 of 519 installations across 86 unrelated apps, nearly all in the US.
-// Who runs them is not confirmed. docs/FACTORY.md says how to find new ones.
+// The owner matched both to the devices in Google Play's pre-launch report. docs/FACTORY.md says how to find new ones.
 const TEST_BUILDS:ReadonlySet<string>=new Set(["30.2006701342","36.13894323"]);
 /** Whether a native app runs on a known automated test device. The country is checked too, so the same build on a phone elsewhere still counts. */
 export const testDevice=(platform:string,os:string,country:string):BotReason|null=>platform==="android"&&country==="US"&&TEST_BUILDS.has(os)?"test_device":null;
