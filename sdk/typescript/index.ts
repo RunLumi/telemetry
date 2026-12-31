@@ -127,7 +127,7 @@ export class Telemetry {
 				this.options.storage.remove(this.prefix+"queue");this.options.storage.remove(this.prefix+"install");
 			}else{
 				this.options.storage.remove(this.prefix+"disabled");
-				if(!this.install){this.install=this.crypt.randomUUID();this.options.storage.set(this.prefix+"install",this.install);}
+				if(!this.install){this.install=this.crypt.randomUUID();this.options.storage.set(this.prefix+"install",this.install);this.track("first_open");}
 			}
 		}catch{this.enabled=false;}
 	}

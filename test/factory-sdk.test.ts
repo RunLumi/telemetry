@@ -52,6 +52,21 @@ test("opt-out while encrypting prevents a stale batch from sending even after re
 	client.setEnabled(false);
 });
 
+test("re-enabling consent records first_open for the new install",()=>{
+	const map=new Map<string,string>();
+	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
+	const client=new Telemetry({enabled:false,endpoint:"https://telemetry.test",key:"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",app:"com.runlumi.reenabled",platform:"web",storage});
+	expect(client.installationIdForPrivacy()).toBeNull();
+	client.setEnabled(true);
+	client.setEnabled(true);
+	const install=client.installationIdForPrivacy();
+	if(install===null)throw new Error("re-enable did not create an install id");
+	const queue=JSON.parse(map.get("telemetry:v1:com.runlumi.reenabled:production:queue")||"[]") as {name:string;install_id:string}[];
+	expect(queue.map(event=>event.name)).toEqual(["first_open"]);
+	expect(queue[0]?.install_id).toBe(install);
+	client.setEnabled(false);
+});
+
 test("trackError sends one app_error per code and session, so an error loop cannot use up the daily quota",()=>{
 	const map=new Map<string,string>();
 	const storage:Storage={get:k=>map.get(k)||null,set:(k,v)=>{map.set(k,v);},remove:k=>{map.delete(k);}};
