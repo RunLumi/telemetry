@@ -200,3 +200,49 @@ test("the one-off cleanup moves only past large-screen visits that did nothing, 
 	expect(f.db.sqlite.query("SELECT env,first_day,last_day FROM factory_installs WHERE uid='bot'").all()).toEqual([{env:"production",first_day:iso(3),last_day:iso(1)}]);
 	expect(f.db.sqlite.query("SELECT count(*) n FROM factory_active WHERE uid='bot'").get()).toEqual({n:2});
 });
+
+test("the test-device cleanup moves only installations that are nothing but a test device, in every app, and can be undone",async()=>{
+	await read("/v1/apps");
+	const OTHER="com.runlumi.other",[OLD,NEW]=["30.2006701342","36.13894323"];
+	const iso=(ago:number)=>new Date(Date.now()-ago*DAY).toISOString().slice(0,10);
+	const add=(uid:string,o:{os?:string;ago?:number;country?:string;platform?:string;app?:string;env?:string;props?:Json}={})=>
+		f.db.sqlite.run("INSERT INTO factory_events(app,env,event_id,uid,day,received_day,name,platform,version,os,device,country,locale,session,props) VALUES (?,?,?,?,?,?,'session_start',?,'1',?,'',?,'en','',?)",[o.app??SITE,o.env??"production",crypto.randomUUID(),uid,iso(o.ago??3),iso(o.ago??3),o.platform??"android",o.os??OLD,o.country??"US",JSON.stringify(o.props??{_build:"1"})]);
+	add("lab");add("lab",{ago:2});
+	add("lab-other-app",{app:OTHER,os:NEW});
+	add("returned",{ago:4});add("returned",{ago:1,env:"production:bot",props:{_bot:"test_device"}}); // Recognized on arrival since the deploy.
+	add("crawler",{platform:"web",env:"production:bot",props:{_bot:"declared"}});
+	add("abroad",{country:"VN"});add("unknown-country",{country:""});
+	add("real-phone",{os:"37.A356BXXUCEZJ2"});
+	add("updated-phone");add("updated-phone",{os:"37.1",ago:1});
+	add("traveller");add("traveller",{country:"FR",ago:1});
+	add("ios",{platform:"ios"});
+	add("staging",{env:"staging"});
+	f.db.sqlite.run("UPDATE factory_apps SET created_day=? WHERE env='production'",[iso(9)]);
+	const script=(name:string)=>readFileSync("scripts/"+name,"utf8");
+	const sql=script("separate-past-test-devices.sql"),undo=script("undo-separate-past-test-devices.sql");
+	// The script and the check on arrival must agree on the builds.
+	const listed=new Set(sql.match(/'\d+\.\d+'/g)!.map(x=>x.slice(1,-1)));
+	expect([...listed].sort()).toEqual([OLD,NEW]);
+	for(const os of listed)expect(testDevice("android",os,"US")).toBe("test_device");
+	const dump=()=>["factory_installs","factory_active","factory_events"].map(t=>f.db.sqlite.query(`SELECT * FROM ${t} ORDER BY 1,2,3,4`).all());
+	const uids=(table:string,env:string)=>(f.db.sqlite.query(`SELECT DISTINCT uid FROM ${table} WHERE env=? ORDER BY uid`).all(env) as {uid:string}[]).map(r=>r.uid);
+	const before=dump();
+	const preview=sql.split("\n").filter(l=>l.startsWith("--   ")).map(l=>l.slice(5)).join("\n");
+	expect(f.db.sqlite.query(preview).get()).toEqual({installs:3,apps:2});
+	for(let run=0;run<2;run++){
+		f.db.sqlite.exec(sql);
+		for(const table of ["factory_events","factory_active","factory_installs"]){
+			expect(uids(table,"production:bot")).toEqual(["crawler","lab","lab-other-app","returned"]);
+			expect(uids(table,"production")).toEqual(["abroad","ios","real-phone","traveller","unknown-country","updated-phone"]);
+			expect(uids(table,"staging")).toEqual(["staging"]);
+		}
+		expect(f.db.sqlite.query("SELECT first_day,last_day FROM factory_installs WHERE uid='returned'").all()).toEqual([{first_day:iso(4),last_day:iso(1)}]);
+	}
+	expect(f.db.sqlite.query(preview).get()).toEqual({installs:0,apps:0});
+	expect((await read("/v1/stats?app="+OTHER)).likely_bots).toMatchObject({installs:1,reasons:[{reason:"past_test_device"}]});
+	expect(f.db.sqlite.query("SELECT created_day FROM factory_apps WHERE app=? AND env='production:bot'").get(OTHER)).toEqual({created_day:iso(9)});
+	f.db.sqlite.exec(undo);
+	expect(dump().slice(1)).toEqual(before.slice(1));
+	expect(uids("factory_installs","production")).toEqual(["abroad","ios","lab","lab-other-app","real-phone","returned","traveller","unknown-country","updated-phone"]);
+	expect(uids("factory_installs","production:bot")).toEqual(["crawler","returned"]);
+});
