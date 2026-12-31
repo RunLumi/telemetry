@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { app } from "../src/index.ts";
 import { aad } from "../src/factory.ts";
-import { botReason } from "../src/factory-bots.ts";
+import { botReason, testDevice } from "../src/factory-bots.ts";
 import { resetGuard } from "../src/guard.ts";
 import { call, makeEnv } from "./fakes.ts";
 
@@ -22,11 +22,11 @@ beforeEach(()=>{
 	f=makeEnv();
 	Object.assign(f.env,{TELEMETRY_MODE:"factory",FACTORY_KEYS:JSON.stringify({v1:b64(key)}),FACTORY_HASH_KEY:b64(new Uint8Array(32).fill(9)),FACTORY_ADMIN_TOKEN:admin,FACTORY_MCP_TOKEN:reader});
 });
-type Visit={ua?:string;asn?:number;platform?:string;environment?:string;install?:string;name?:string;cf?:Json};
-async function visit({ua=CHROME,asn=HOME_ISP,platform="web",environment="production",install=crypto.randomUUID(),name="session_start",cf={}}:Visit={}){
+type Visit={ua?:string;asn?:number;platform?:string;environment?:string;install?:string;name?:string;cf?:Json;os?:string;more?:Json[]};
+async function visit({ua=CHROME,asn=HOME_ISP,platform="web",environment="production",install=crypto.randomUUID(),name="session_start",cf={},os,more=[]}:Visit={}){
 	const nonce=crypto.getRandomValues(new Uint8Array(12));
 	const k=await crypto.subtle.importKey("raw",key,"AES-GCM",false,["encrypt"]);
-	const body={app:SITE,environment,platform,version:"1.0",events:[{id:crypto.randomUUID(),install_id:install,session_id:crypto.randomUUID(),name,occurred_at:Date.now()}]};
+	const body={app:SITE,environment,platform,version:"1.0",os,events:[{id:crypto.randomUUID(),install_id:install,session_id:crypto.randomUUID(),name,occurred_at:Date.now()},...more.map(x=>({id:crypto.randomUUID(),install_id:install,session_id:crypto.randomUUID(),name,occurred_at:Date.now(),...x}))]};
 	const ciphertext=await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:aad("v1")},k,new TextEncoder().encode(JSON.stringify(body)));
 	return call(app,f.env,"/v1/ingest",{method:"POST",cf:{asn,...cf},headers:{"content-type":"application/json","user-agent":ua},body:JSON.stringify({v:1,kid:"v1",nonce:b64(nonce),ciphertext:b64(new Uint8Array(ciphertext))})});
 }
@@ -69,11 +69,54 @@ test("likely bots stay out of every number and are counted apart",async()=>{
 	expect(await (await call(app,f.env,"/app?app="+SITE,{headers:auth})).text()).toContain("Likely bots");
 });
 
-test("only production web traffic is judged: native apps and CI test traffic often run in clouds",async()=>{
+test("only production web traffic is judged by network and browser: native apps and CI test traffic often run in clouds",async()=>{
 	await visit({platform:"android",asn:AWS});
 	await visit({environment:"staging",asn:AWS,ua:META});
 	expect((await read("/v1/stats?app="+SITE)).totals.mau).toBe(1);
 	expect((await read("/v1/stats?environment=staging&app="+SITE)).totals.mau).toBe(1);
+});
+
+const LAB={platform:"android",os:"30.2006701342",cf:{country:"US"}};
+
+test("a test device needs the exact build, Android and the US, so real phones keep counting",()=>{
+	for(const os of ["30.2006701342","36.13894323"])expect(testDevice("android",os,"US")).toBe("test_device");
+	expect(testDevice("android","30.2006701342","VN")).toBeNull();
+	expect(testDevice("android","30.2006701342","")).toBeNull();
+	expect(testDevice("ios","30.2006701342","US")).toBeNull();
+	// The same Android versions on other builds are real phones.
+	for(const os of ["30","30.1725938230840","36.1785122419","36.138943230",""])expect(testDevice("android",os,"US")).toBeNull();
+});
+
+test("automated test devices stay out of an app's numbers and are counted apart",async()=>{
+	await visit({...LAB,os:"37.A356BXXUCEZJ2"});
+	for(let i=0;i<30;i++)expect((await visit(LAB)).status).toBe(202);
+	const stats=await read("/v1/stats?app="+SITE);
+	expect(stats.totals.mau).toBe(1);
+	expect(stats.new_installs.n).toBe(1);
+	expect(stats.dimensions.os).toHaveLength(1);
+	expect(stats.likely_bots).toEqual({installs:30,events:30,reasons:[{reason:"test_device",installs:30,events:30}]});
+	expect((await tool("list_apps")).apps).toMatchObject([{app:SITE,mau:1,likely_bots:30}]);
+});
+
+test("test devices in staging are kept, because that is where tests belong",async()=>{
+	await visit({...LAB,environment:"staging"});
+	expect((await read("/v1/stats?environment=staging&app="+SITE)).totals.mau).toBe(1);
+});
+
+test("each event is judged by its own OS, because queued events can carry their own metadata",async()=>{
+	const person=crypto.randomUUID();
+	const r=await visit({...LAB,more:[{install_id:person,metadata:{os:"37.A356BXXUCEZJ2"}}]});
+	expect(await r.json()).toMatchObject({accepted:2});
+	const stats=await read("/v1/stats?app="+SITE);
+	expect(stats.totals.mau).toBe(1);
+	expect(stats.likely_bots.installs).toBe(1);
+});
+
+test("a paused app also refuses its test devices",async()=>{
+	await visit(LAB);
+	f.db.sqlite.run("INSERT INTO factory_controls VALUES (?,'production','',1)",[SITE]);
+	expect((await visit(LAB)).status).toBe(429);
+	expect(f.db.sqlite.query("SELECT count(*) n FROM factory_events").get()).toEqual({n:1});
 });
 
 test("the user agent and network are never stored, only the reason",async()=>{

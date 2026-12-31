@@ -48,9 +48,13 @@ GET /v1/stats also returns `quality.refused_properties`: how many event properti
 
 Production requests with platform `web` are checked for bots when they arrive. A request counts as a likely bot when its user agent names a crawler or a headless browser, when Cloudflare lists it as a verified bot (`declared`), or when it comes from a cloud hosting network (`network`). The rules are in `src/factory-bots.ts`. The user agent and the network are read for this check only. Just the reason is stored.
 
-Likely bots are stored under a separate environment, `production:bot`, so no other number includes them. They do not use the app's daily event cap, but they do count toward the global one. A site with likely bots also takes a second place in the app limits (1000 in total, 100 new per day). GET /v1/stats returns them as `likely_bots`, and the app page shows the count. Deleting an installation and pausing an app cover these rows too.
+Likely bots are stored under a separate environment, `production:bot`, so no other number includes them. They do not use the app's daily event cap, but they do count toward the global one. An app with likely bots also takes a second place in the app limits (1000 in total, 100 new per day). GET /v1/stats returns them as `likely_bots`, and the app page shows the count. Deleting an installation and pausing an app cover these rows too.
 
-This is a guess in both directions. A person who browses through a company proxy or VPN in a listed cloud is counted as a bot. A scraper on a home network with a normal browser name is counted as a person. Native apps and other environments are never checked.
+This is a guess in both directions. A person who browses through a company proxy or VPN in a listed cloud is counted as a bot. A scraper on a home network with a normal browser name is counted as a person. Other environments are never checked.
+
+Native apps are checked for one thing only: automated test devices. A production `android` event counts as `test_device` when its `os` is one of the exact builds in `TEST_BUILDS` (`src/factory-bots.ts`) and it comes from the US. On 2026-12-31 two builds made up 339 of 519 installations across 86 unrelated apps, nearly all in the US. That pattern fits store review or pre-launch testing, but it is not confirmed. They are stored and counted like other likely bots. A real person in the US on one of these exact builds is left out too.
+
+The list needs upkeep, because test devices get new builds. If one exact `os` value shows up in many unrelated apps (`app_breakdown` with dimension `os`), add it to `TEST_BUILDS`. A plain OS version such as `27.3` is not enough, because real phones share it. Rows stored before a build was listed are not moved. They leave the 30-day numbers after 30 days, but retention looks back 120 days.
 
 `scripts/separate-past-bots.sql` is a one-off cleanup for one website's visits from before this check existed. `scripts/undo-separate-past-bots.sql` reverses it.
 

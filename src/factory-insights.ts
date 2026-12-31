@@ -133,7 +133,7 @@ function retentionFindings(s:Signals,all:Signals[]):Omit<Finding,"app"|"environm
 }
 function botFindings({row,bots}:Signals):Omit<Finding,"app"|"environment">[]{
 	if(bots<MIN_SAMPLE||bots/(bots+row.mau)<THRESHOLDS.bot_share)return [];
-	return [{kind:"bot_traffic",priority:"low",affected_installs:bots,summary:`${percent(bots/(bots+row.mau))} of installations are likely bots. They are not counted in any other number.`,evidence:{likely_bots:bots,active_installs:row.mau},next:"Nothing to fix in the app. app_overview lists the reasons under likely_bots. Block crawlers at the edge only if they cost you money."}];
+	return [{kind:"bot_traffic",priority:"low",affected_installs:bots,summary:`${percent(bots/(bots+row.mau))} of installations are likely bots or test devices. They are not counted in any other number.`,evidence:{likely_bots:bots,active_installs:row.mau},next:"Nothing to fix in the app. app_overview lists the reasons under likely_bots. test_device means automated Android test devices. Block crawlers at the edge only if they cost you money."}];
 }
 function trackingFindings({row,events,quality}:Signals):Omit<Finding,"app"|"environment">[]{
 	const out:Omit<Finding,"app"|"environment">[]=[];

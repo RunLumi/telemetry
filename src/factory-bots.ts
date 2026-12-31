@@ -1,8 +1,8 @@
-// Likely bots on websites. Their rows live under a separate environment, so no query over real installations can count them.
+// Likely bots on websites and automated test devices running native apps. Their rows live under a separate environment, so no query over real installations can count them.
 export const BOT_SUFFIX=":bot";
 /** Where likely-bot rows are stored. ":" is not allowed in a client environment, so no app can send or read it directly. */
 export const botEnv=(env:string)=>env+BOT_SUFFIX;
-export type BotReason="declared"|"network";
+export type BotReason="declared"|"network"|"test_device";
 export type LikelyBots={installs:number;events:number;reasons:{reason:string;installs:number;events:number}[]};
 
 // A crawler that names itself, or links to its own page as "+https://". CUBOT is a phone brand.
@@ -28,6 +28,12 @@ export function botReason(headers:Headers,cf:Record<string,unknown>|undefined):B
 	if((typeof cf?.verifiedBotCategory==="string"&&cf.verifiedBotCategory)||DECLARED.test(headers.get("user-agent")||""))return "declared";
 	return typeof cf?.asn==="number"&&CLOUD_ASNS.has(cf.asn)?"network":null;
 }
+// Android builds seen on automated test devices, as the app reports them: API level, then build number.
+// On 2026-12-31 these two builds were 339 of 519 installations across 86 unrelated apps, nearly all in the US.
+// Who runs them is not confirmed. docs/FACTORY.md says how to find new ones.
+const TEST_BUILDS:ReadonlySet<string>=new Set(["30.2006701342","36.13894323"]);
+/** Whether a native app runs on a known automated test device. The country is checked too, so the same build on a phone elsewhere still counts. */
+export const testDevice=(platform:string,os:string,country:string):BotReason|null=>platform==="android"&&country==="US"&&TEST_BUILDS.has(os)?"test_device":null;
 export async function likelyBots(db:D1Database,app:string,env:string,from:string,to:string):Promise<LikelyBots>{
 	const reasons=(await db.prepare(`SELECT coalesce(json_extract(props,'$._bot'),'unknown') reason,count(DISTINCT uid) installs,count(*) events FROM factory_events
 		WHERE app=? AND env=? AND day BETWEEN ? AND ? GROUP BY 1 ORDER BY installs DESC,reason`).bind(app,botEnv(env),from,to).all<{reason:string;installs:number;events:number}>()).results;
