@@ -7,7 +7,7 @@ import {appPage,portfolioPage,operationsPage} from "./factory-dashboard.ts";
 import {pwaAsset} from "./factory-pwa.ts";
 import {appId,capped,code,environments,json,record} from "./factory-http.ts";
 import {mcpRoute} from "./factory-mcp.ts";
-import {botEnv,botReason} from "./factory-bots.ts";
+import {botEnv,botReason,testDevice} from "./factory-bots.ts";
 import {authorized,authRoute,unauthorized} from "./factory-auth.ts";
 
 const DAY = 86400000;
@@ -112,7 +112,7 @@ function props(x: unknown): Record<string,string|number|boolean> {
 }
 const metaKeys=["build","sdk_version","arch","screen","performance_tier","distribution"] as const;
 const distributions=new Set(["app_store","google_play","direct","microsoft_store","steam","testflight","other","unknown"]);
-type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string; version:string; os:string; device:string; locale:string};
+type Normal = {id:string; name:string; day:string; uid:string; session:string; props:string; version:string; os:string; device:string; locale:string; bot:boolean};
 const build=(env: Bindings)=>buildInfo(env.VERSION);
 async function ingest(req: Request, env: Bindings) {
 	if(env.FACTORY_INGEST_DISABLED==="1")return json({error:"ingestion temporarily disabled"},503,{"retry-after":"3600"});
@@ -140,8 +140,9 @@ async function ingest(req: Request, env: Bindings) {
 		return hit;
 	}
 	const cf=req.cf as Record<string,unknown>|undefined;
-	// Only production websites: native apps and test traffic often run in clouds.
-	const bot=environment==="production"&&platform==="web"?botReason(req.headers,cf):null;
+	const country=str(cf?.country,/^[A-Z]{2}$/);
+	// The browser name and network are judged only on production websites: native apps and test traffic often run in clouds.
+	const webBot=environment==="production"&&platform==="web"?botReason(req.headers,cf):null;
 	const events: Normal[]=[];
 	let rejected=0;
 	for(const e of p.events){
@@ -154,6 +155,8 @@ async function ingest(req: Request, env: Bindings) {
 			const value=str(meta[field],code);
 			if(value&&(field!=="distribution"||distributions.has(value)))clean["_"+field]=value;
 		}
+		const os=str(meta.os,code);
+		const bot=webBot??(environment==="production"?testDevice(platform,os,country):null);
 		if(bot)clean._bot=bot;
 		if(e.occurred_at>now)clean._clock_adjusted=true;
 		if(now-eventMs>DAY)clean._delayed=true;
@@ -162,19 +165,18 @@ async function ingest(req: Request, env: Bindings) {
 			if(tx)clean._transaction=await hash("revenue:"+e.name+":"+String(clean.source||"unknown"),tx);
 		}
 		const uid=await hash("install",e.install_id as string);
-		events.push({id:e.id as string,name:e.name as string,day:dayOf(eventMs),uid,session:str(e.session_id,uuid)?await hash("session",e.session_id as string):"",props:JSON.stringify(clean),version:str(meta.version,code),os:str(meta.os,code),device:str(meta.device,code),locale:str(meta.locale,/^[a-zA-Z0-9-]{1,24}$/)});
+		events.push({id:e.id as string,name:e.name as string,day:dayOf(eventMs),uid,session:str(e.session_id,uuid)?await hash("session",e.session_id as string):"",props:JSON.stringify(clean),version:str(meta.version,code),os,device:str(meta.device,code),locale:str(meta.locale,/^[a-zA-Z0-9-]{1,24}$/),bot:!!bot});
 	}
 	if(!events.length)return json({error:"no valid events",rejected},400);
-	const country=str(cf?.country,/^[A-Z]{2}$/);
 	await init(env.DB);
-	const stored=bot?botEnv(environment):environment;
+	const anyBot=events.some(e=>e.bot);
 	try{
 		// The pause trigger looks at the stored environment, so check the real one here.
-		if(bot&&await env.DB.prepare("SELECT 1 FROM factory_controls WHERE app=? AND env=? AND paused=1").bind(app,environment).first())throw new Error("factory_paused");
-		const inserts=events.map(e=>env.DB.prepare("INSERT INTO factory_events(app,env,event_id,uid,day,received_day,name,platform,version,os,device,country,locale,session,props) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM factory_deleted WHERE app=? AND env=? AND uid=? AND expires_day>=?) ON CONFLICT(app,env,event_id) DO NOTHING").bind(app,stored,e.id,e.uid,e.day,today,e.name,platform,e.version,e.os,e.device,country,e.locale,e.session,e.props,app,environment,e.uid,today));
+		if(anyBot&&await env.DB.prepare("SELECT 1 FROM factory_controls WHERE app=? AND env=? AND paused=1").bind(app,environment).first())throw new Error("factory_paused");
+		const inserts=events.map(e=>env.DB.prepare("INSERT INTO factory_events(app,env,event_id,uid,day,received_day,name,platform,version,os,device,country,locale,session,props) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM factory_deleted WHERE app=? AND env=? AND uid=? AND expires_day>=?) ON CONFLICT(app,env,event_id) DO NOTHING").bind(app,e.bot?botEnv(environment):environment,e.id,e.uid,e.day,today,e.name,platform,e.version,e.os,e.device,country,e.locale,e.session,e.props,app,environment,e.uid,today));
 		const results=await env.DB.batch(inserts);
 		// List the app even if only bots visit, so the owner can see and pause it.
-		if(bot)await env.DB.prepare("INSERT OR IGNORE INTO factory_apps VALUES (?,?,?)").bind(app,environment,today).run();
+		if(anyBot)await env.DB.prepare("INSERT OR IGNORE INTO factory_apps VALUES (?,?,?)").bind(app,environment,today).run();
 		const accepted=results.reduce((n,r)=>n+(r.meta.changes>0?1:0),0);
 		return json({accepted,duplicates:events.length-accepted,...(rejected?{rejected}:{} )},202);
 	}catch(e){

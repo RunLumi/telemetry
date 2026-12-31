@@ -48,7 +48,7 @@ It uses fixed rules, not a model. The limits are in `THRESHOLDS` in `src/factory
 - Retention compares an app with your other apps, not with an industry number.
 - An app that sent nothing for 3 days is reported as silent, not as a usage drop. An app that sent nothing for the whole 30 days is listed under `inactive`.
 - Days after an app stopped sending do not count against its retention. An earlier pause or outage that has ended still can, because the server keeps no history of those.
-- Likely bots are left out of every number. When they are at least 30 installations and half of an app's traffic, `bot_traffic` says so. The rules are in [FACTORY.md](FACTORY.md#likely-bots).
+- Likely bots and known Android test devices are left out of every number. When they are at least 30 installations and half of an app's traffic, `bot_traffic` says so. The rules are in [FACTORY.md](FACTORY.md#likely-bots).
 
 ## Limits
 
